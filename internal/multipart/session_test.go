@@ -7,16 +7,23 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	_ "github.com/OpenListTeam/OpenList/v4/drivers/local"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/stream"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // Tests in this file share the putFile seam and must not run in parallel.
@@ -37,6 +44,79 @@ func stubPut(t *testing.T, fn func(ctx context.Context, dst string, fs *stream.F
 }
 
 func testUser() *model.User { return &model.User{ID: 7, Username: "tester"} }
+
+func TestOwnerCanInspectAndAbortAnUnmountedSession(t *testing.T) {
+	manager := setupSessionTest(t)
+	database, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "sessions.db")), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Init(database)
+	sqlDB, err := database.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	mountPath := "/multipart-owner-test"
+	id, err := op.CreateStorage(t.Context(), model.Storage{
+		Driver: "Local", MountPath: mountPath, Addition: fmt.Sprintf(`{"root_folder_path":%q}`, t.TempDir()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = op.DeleteStorageById(context.Background(), id) })
+	storage, err := op.GetStorageByMountPath(mountPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	stubPut(t, func(_ context.Context, _ string, file *stream.FileStream, _ driver.UpdateProgress) error {
+		defer close(exited)
+		defer file.Close()
+		_, err := io.Copy(io.Discard, file)
+		return err
+	})
+	user := testUser()
+	req := initReq(user, 1024, 512)
+	req.Context, req.Storage, req.ActualDir, req.Path = t.Context(), storage, "/", mountPath+"/upload.bin"
+	snap, _, err := manager.Init(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := manager.get(user, snap.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.terminate(session, nil)
+	if err := op.DisableStorage(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	anotherUser := &model.User{ID: user.ID + 1}
+	if err := manager.Abort(t.Context(), anotherUser, snap.ID); !errors.Is(err, ErrNotOwner) {
+		t.Fatalf("other user abort: %v", err)
+	}
+	if found, err := manager.Find(t.Context(), user, req.Path, req.Size); err != nil || found.ID != snap.ID {
+		t.Fatalf("owner lookup after unmount: session %s, error %v", found.ID, err)
+	}
+	empty := bytes.NewReader(nil)
+	if _, err := manager.Chunk(t.Context(), user, snap.ID, 0, empty); !errors.Is(err, errs.StorageNotFound) {
+		t.Fatalf("writing a chunk after unmount: %v", err)
+	}
+	if err := manager.Abort(t.Context(), user, snap.ID); err != nil {
+		t.Fatalf("owner abort after unmount: %v", err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("owner abort did not release the upload window")
+	}
+	if _, err := manager.Status(t.Context(), user, snap.ID); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("status after abort: %v", err)
+	}
+}
 
 func initReq(user *model.User, size, chunkSize int64) InitReq {
 	return InitReq{

@@ -22,10 +22,8 @@ type detailWithIndex struct {
 	val *model.StorageDetails
 }
 
-func (d *Alias) listRoot(ctx context.Context, withDetails, refresh bool) []model.Obj {
+func (d *Alias) listRoot(withDetails, refresh bool) []model.Obj {
 	var objs []model.Obj
-	detailsChan := make(chan detailWithIndex, len(d.pathMap))
-	workerCount := 0
 	for _, k := range d.rootOrder {
 		obj := &model.Object{
 			Name:     k,
@@ -49,29 +47,7 @@ func (d *Alias) listRoot(ctx context.Context, withDetails, refresh bool) []model
 		if !ok {
 			continue
 		}
-		objs[idx] = &model.ObjStorageDetails{
-			Obj:            objs[idx],
-			StorageDetails: nil,
-		}
-		workerCount++
-		go func(dri driver.Driver, i int) {
-			details, e := op.GetStorageDetails(ctx, dri, refresh)
-			if e != nil {
-				if !errors.Is(e, errs.NotImplement) && !errors.Is(e, errs.StorageNotInit) {
-					log.Errorf("failed get %s storage details: %+v", dri.GetStorage().MountPath, e)
-				}
-			}
-			detailsChan <- detailWithIndex{idx: i, val: details}
-		}(remoteDriver, idx)
-	}
-	for workerCount > 0 {
-		select {
-		case r := <-detailsChan:
-			objs[r.idx].(*model.ObjStorageDetails).StorageDetails = r.val
-			workerCount--
-		case <-time.After(time.Second):
-			workerCount = 0
-		}
+		objs[idx] = op.DeferStorageDetails(obj, remoteDriver, refresh)
 	}
 	return objs
 }

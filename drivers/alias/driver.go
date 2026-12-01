@@ -172,7 +172,7 @@ func (d *Alias) Get(ctx context.Context, path string) (model.Obj, error) {
 func (d *Alias) List(ctx context.Context, dir model.Obj, args model.ListArgs) ([]model.Obj, error) {
 	dirs, ok := dir.(BalancedObjs)
 	if !ok {
-		return d.listRoot(ctx, args.WithStorageDetails && d.DetailsPassThrough, args.Refresh), nil
+		return d.listRoot(args.WithStorageDetails && d.DetailsPassThrough, args.Refresh), nil
 	}
 
 	// 因为alias是NoCache且Get方法不会返回NotSupport或NotImplement错误

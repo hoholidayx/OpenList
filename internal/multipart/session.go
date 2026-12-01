@@ -310,12 +310,13 @@ func (m *Manager) get(user *model.User, id string) (*Session, error) {
 	return s, nil
 }
 
-func (m *Manager) getForRequest(ctx context.Context, user *model.User, id string) (*Session, error) {
+func (m *Manager) getForRequest(ctx context.Context, user *model.User, id string, requireTarget bool) (*Session, error) {
 	s, err := m.get(user, id)
 	if err != nil || s.target == nil {
 		return s, err
 	}
-	if err := admitUploadTargets(ctx, s.target); err != nil {
+	// Session inspection and cleanup can proceed after the target is gone.
+	if err := admitUploadTargets(ctx, s.target); err != nil && (requireTarget || !errors.Is(err, errs.StorageNotFound)) {
 		return nil, err
 	}
 	// A session can expire or be aborted while this HTTP request waits.
@@ -354,7 +355,7 @@ func (m *Manager) Init(req InitReq) (SessionSnapshot, bool, error) {
 			// resumes when hashes prove it is the same file.
 			if st == StateFailedRetriable ||
 				(st == StateReceiving && hashesQualifyResume(previous.Hashes, req.Hashes)) {
-				s, err := m.getForRequest(req.Context, req.User, previous.ID)
+				s, err := m.getForRequest(req.Context, req.User, previous.ID, true)
 				if errors.Is(err, ErrSessionNotFound) {
 					continue
 				}
@@ -406,7 +407,7 @@ func (m *Manager) createSessionLocked(req InitReq, key string, target *uploadTar
 	s.touch()
 
 	s.mu.Lock()
-	if err := m.startAttemptLocked(s); err != nil {
+	if err := m.startAttemptLocked(req.Context, s); err != nil {
 		s.mu.Unlock()
 		return SessionSnapshot{}, err
 	}
@@ -421,7 +422,7 @@ func (m *Manager) createSessionLocked(req InitReq, key string, target *uploadTar
 
 // startAttemptLocked builds a fresh window and spawns the pipeline goroutine.
 // The caller must hold s.mu.
-func (m *Manager) startAttemptLocked(s *Session) error {
+func (m *Manager) startAttemptLocked(requestCtx context.Context, s *Session) error {
 	win, err := NewWindow(m.dir(), fmt.Sprintf("%s.%d", s.ID, s.attempt), s.ChunkSize, s.Size, WindowSlots)
 	if err != nil {
 		return err
@@ -453,8 +454,10 @@ func (m *Manager) startAttemptLocked(s *Session) error {
 
 	dstDir := s.DstDir
 	put := putFile // capture: the seam must not be read after spawn
+	putCtx, finish := op.CaptureFileAPIAdmission(requestCtx).WithContext(ctx)
 	go func() {
-		err := put(ctx, dstDir, fileStream, s.setStoragePct)
+		defer finish()
+		err := put(putCtx, dstDir, fileStream, s.setStoragePct)
 		s.finishAttempt(win, err)
 		close(done)
 	}()
@@ -517,7 +520,7 @@ func isPermanentPutError(err error) bool {
 // Chunk feeds one chunk into the session. Re-sending chunk 0 to a
 // failed_retriable session re-fills it: a fresh window and pipeline attempt.
 func (m *Manager) Chunk(ctx context.Context, user *model.User, id string, idx int, body io.Reader) (SessionSnapshot, error) {
-	s, err := m.getForRequest(ctx, user, id)
+	s, err := m.getForRequest(ctx, user, id, true)
 	if err != nil {
 		return SessionSnapshot{}, err
 	}
@@ -532,7 +535,7 @@ func (m *Manager) Chunk(ctx context.Context, user *model.User, id string, idx in
 			s.mu.Unlock()
 			return snap, fmt.Errorf("upload attempt failed, resend from chunk 0 to retry: %w", s.err)
 		}
-		if err := m.startAttemptLocked(s); err != nil {
+		if err := m.startAttemptLocked(ctx, s); err != nil {
 			snap := s.snapshotLocked()
 			s.mu.Unlock()
 			return snap, err
@@ -595,7 +598,7 @@ func (m *Manager) Chunk(ctx context.Context, user *model.User, id string, idx in
 // Complete waits for the pipeline outcome. It refuses to block while chunks
 // are still missing, so a buggy client cannot park a connection for the TTL.
 func (m *Manager) Complete(ctx context.Context, user *model.User, id string) (SessionSnapshot, error) {
-	s, err := m.getForRequest(ctx, user, id)
+	s, err := m.getForRequest(ctx, user, id, false)
 	if err != nil {
 		return SessionSnapshot{}, err
 	}
@@ -635,7 +638,7 @@ func (m *Manager) Complete(ctx context.Context, user *model.User, id string) (Se
 
 // Status looks a session up by id.
 func (m *Manager) Status(ctx context.Context, user *model.User, id string) (SessionSnapshot, error) {
-	s, err := m.getForRequest(ctx, user, id)
+	s, err := m.getForRequest(ctx, user, id, false)
 	if err != nil {
 		return SessionSnapshot{}, err
 	}
@@ -656,7 +659,7 @@ func (m *Manager) Find(ctx context.Context, user *model.User, path string, size 
 
 // Abort cancels the pipeline and forgets the session immediately.
 func (m *Manager) Abort(ctx context.Context, user *model.User, id string) error {
-	s, err := m.getForRequest(ctx, user, id)
+	s, err := m.getForRequest(ctx, user, id, false)
 	if err != nil {
 		return err
 	}

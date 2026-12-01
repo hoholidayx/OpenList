@@ -2,6 +2,8 @@ package fs
 
 import (
 	"context"
+	"path"
+
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
@@ -9,8 +11,9 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
-	"path"
 )
+
+type storageDetailsListKey struct{}
 
 // List files
 func list(ctx context.Context, path string, args *ListArgs) ([]model.Obj, error) {
@@ -19,7 +22,13 @@ func list(ctx context.Context, path string, args *ListArgs) ([]model.Obj, error)
 	}
 	meta, _ := ctx.Value(conf.MetaKey).(*model.Meta)
 	user, _ := ctx.Value(conf.UserKey).(*model.User)
-	virtualFiles := op.GetStorageVirtualFilesWithDetailsByPath(ctx, path, !args.WithStorageDetails, args.Refresh, "")
+	// Alias can list a backing directory through fs.List again. The outer
+	// list still needs to filter those entries in the user's logical path.
+	loadDetails := args.WithStorageDetails && ctx.Value(storageDetailsListKey{}) == nil
+	if loadDetails {
+		ctx = context.WithValue(ctx, storageDetailsListKey{}, struct{}{})
+	}
+	virtualFiles := op.GetStorageVirtualFilesForList(path, args.WithStorageDetails, args.Refresh)
 	storage, actualPath, err := op.ResolveFileAPIPath(ctx, path)
 	if err != nil && len(virtualFiles) == 0 {
 		return nil, errors.WithMessage(err, "failed get storage")
@@ -48,6 +57,9 @@ func list(ctx context.Context, path string, args *ListArgs) ([]model.Obj, error)
 	}
 	objs := om.Merge(_objs, virtualFiles...)
 	objs, err = filterReadableObjs(objs, user, path, meta)
+	if err == nil && loadDetails {
+		op.LoadStorageDetails(ctx, objs)
+	}
 	return objs, err
 }
 

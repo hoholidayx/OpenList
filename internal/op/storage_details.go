@@ -265,3 +265,60 @@ func GetStorageDetails(ctx context.Context, storage driver.Driver, refresh ...bo
 	}
 	return task.wait(ctx)
 }
+
+type deferredStorageDetails struct {
+	model.Obj
+	storage driver.Driver
+	refresh bool
+}
+
+func (d *deferredStorageDetails) Unwrap() model.Obj { return d.Obj }
+
+// DeferStorageDetails associates a list entry with its probe without spending
+// a mount token or contacting the driver.
+func DeferStorageDetails(obj model.Obj, storage driver.Driver, refresh bool) model.Obj {
+	return &deferredStorageDetails{Obj: obj, storage: storage, refresh: refresh}
+}
+
+func storageDetailsForEntry(obj model.Obj) *deferredStorageDetails {
+	for {
+		if pending, ok := obj.(*deferredStorageDetails); ok {
+			return pending
+		}
+		if _, ok := obj.(model.ObjWithStorageDetails); ok {
+			return nil
+		}
+		wrapped, ok := obj.(model.ObjUnwrap)
+		if !ok {
+			return nil
+		}
+		obj = wrapped.Unwrap()
+	}
+}
+
+// LoadStorageDetails attaches capacity to entries that the caller has kept
+// after filtering. The probe timeout starts after quota admission.
+func LoadStorageDetails(ctx context.Context, files []model.Obj) {
+	var wg sync.WaitGroup
+	for i, obj := range files {
+		pending := storageDetailsForEntry(obj)
+		if pending == nil {
+			continue
+		}
+		wg.Go(func() {
+			ret := &model.ObjStorageDetails{Obj: obj}
+			if err := AdmitFileAPIMounts(ctx, pending.storage); err == nil {
+				waitCtx, cancel := context.WithTimeout(ctx, time.Second)
+				defer cancel()
+				details, err := GetStorageDetails(waitCtx, pending.storage, pending.refresh)
+				if err != nil && !errors.Is(err, errs.NotImplement) && !errors.Is(err, errs.StorageNotInit) &&
+					!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+					log.Errorf("failed get %s storage details: %+v", pending.storage.GetStorage().MountPath, err)
+				}
+				ret.StorageDetails = details
+			}
+			files[i] = ret
+		})
+	}
+	wg.Wait()
+}

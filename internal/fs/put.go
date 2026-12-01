@@ -24,6 +24,7 @@ type UploadTask struct {
 	storage          driver.Driver
 	dstDirActualPath string
 	file             model.FileStreamer
+	admission        *op.FileAPIAdmission
 }
 
 func (t *UploadTask) GetName() string {
@@ -38,7 +39,9 @@ func (t *UploadTask) Run() error {
 	t.ClearEndTime()
 	t.SetStartTime(time.Now())
 	defer func() { t.SetEndTime(time.Now()) }()
-	return op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.storage, t.dstDirActualPath, t.file, t.SetProgress)
+	ctx, finish := t.admission.WithContext(t.Ctx())
+	defer finish()
+	return op.Put(context.WithValue(ctx, conf.SkipHookKey, struct{}{}), t.storage, t.dstDirActualPath, t.file, t.SetProgress)
 }
 
 func (t *UploadTask) OnSucceeded() {
@@ -80,6 +83,10 @@ func putAsTask(ctx context.Context, dstDirPath string, file model.FileStreamer) 
 		//file.SetReader(tempFile)
 		//file.SetTmpFile(tempFile)
 	}
+	if err := ctx.Err(); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
 	taskCreator, _ := ctx.Value(conf.UserKey).(*model.User) // taskCreator is nil when convert failed
 	t := &UploadTask{
 		TaskExtension: task.TaskExtension{
@@ -89,6 +96,7 @@ func putAsTask(ctx context.Context, dstDirPath string, file model.FileStreamer) 
 		storage:          storage,
 		dstDirActualPath: dstDirActualPath,
 		file:             file,
+		admission:        op.CaptureFileAPIAdmission(ctx),
 	}
 	t.SetTotalBytes(file.GetSize())
 	task_group.TransferCoordinator.AddTask(stdpath.Join(storage.GetStorage().MountPath, dstDirActualPath), nil)

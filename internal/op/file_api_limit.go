@@ -73,10 +73,16 @@ type fileAPIRequest struct {
 	ctx    context.Context
 	closed atomic.Bool
 
-	admitMu  sync.Mutex
+	admission *FileAPIAdmission
+	pathsMu   sync.Mutex
+	paths     map[string]fileAPIPath
+}
+
+// FileAPIAdmission records which mounts have admitted one HTTP request,
+// including mounts selected later by its upload pipeline.
+type FileAPIAdmission struct {
+	turn     chan struct{}
 	admitted map[uint]bool
-	pathsMu  sync.Mutex
-	paths    map[string]fileAPIPath
 }
 
 type fileAPIPath struct {
@@ -89,12 +95,36 @@ type fileAPIPath struct {
 // FileAPIRequest scopes quota admission to a single authenticated file request.
 // The returned pair can be added through the existing Gin context helper.
 func FileAPIRequest(ctx context.Context) (any, any, func()) {
+	r, finish := newFileAPIRequest(ctx, &FileAPIAdmission{turn: make(chan struct{}, 1)})
+	return fileAPIKey{}, r, finish
+}
+
+func newFileAPIRequest(ctx context.Context, admission *FileAPIAdmission) (*fileAPIRequest, func()) {
 	waitCtx, cancel := context.WithCancel(ctx)
-	r := &fileAPIRequest{ctx: waitCtx}
-	return fileAPIKey{}, r, func() {
+	r := &fileAPIRequest{ctx: waitCtx, admission: admission}
+	return r, func() {
 		r.closed.Store(true)
 		cancel()
 	}
+}
+
+// CaptureFileAPIAdmission lets the upload pipeline share the request's
+// admission state after the HTTP handler returns.
+func CaptureFileAPIAdmission(ctx context.Context) *FileAPIAdmission {
+	if r := currentFileAPIRequest(ctx); r != nil {
+		return r.admission
+	}
+	return nil
+}
+
+// WithContext binds the admission state to the upload's own lifetime without
+// retaining the HTTP request or recharging mounts already admitted.
+func (a *FileAPIAdmission) WithContext(ctx context.Context) (context.Context, func()) {
+	if a == nil {
+		return ctx, func() {}
+	}
+	r, finish := newFileAPIRequest(ctx, a)
+	return context.WithValue(ctx, fileAPIKey{}, r), finish
 }
 
 func currentFileAPIRequest(ctx context.Context) *fileAPIRequest {
@@ -163,9 +193,24 @@ func AdmitFileAPIMounts(ctx context.Context, mounts ...driver.Driver) error {
 	if r == nil {
 		return nil
 	}
-	r.admitMu.Lock()
-	defer r.admitMu.Unlock()
 	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	waitCtx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(r.ctx, func() { cancel(r.ctx.Err()) })
+	defer stop()
+	defer cancel(nil)
+	admission := r.admission
+	select {
+	case admission.turn <- struct{}{}:
+		defer func() { <-admission.turn }()
+	case <-waitCtx.Done():
+		return context.Cause(waitCtx)
+	}
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	if err := context.Cause(waitCtx); err != nil {
 		return err
 	}
 	var ids []uint
@@ -176,7 +221,7 @@ func AdmitFileAPIMounts(ctx context.Context, mounts ...driver.Driver) error {
 		}
 		if v, ok := fileAPIMounts.Load(d); ok {
 			m := v.(fileAPIMount)
-			if !r.admitted[m.id] {
+			if !admission.admitted[m.id] {
 				ids = append(ids, m.id)
 				pending = append(pending, m)
 			}
@@ -185,20 +230,26 @@ func AdmitFileAPIMounts(ctx context.Context, mounts ...driver.Driver) error {
 	if len(pending) == 0 {
 		return nil
 	}
-	if err := fileAPILimits.Wait(r.ctx, ids...); err != nil {
+	if err := fileAPILimits.Wait(waitCtx, ids...); err != nil {
+		if cause := context.Cause(waitCtx); cause != nil {
+			return cause
+		}
 		if errors.Is(err, fileapilimit.ErrUnmounted) {
 			return errs.StorageNotFound
 		}
 		return err
 	}
-	if r.admitted == nil {
-		r.admitted = make(map[uint]bool)
+	if admission.admitted == nil {
+		admission.admitted = make(map[uint]bool)
 	}
 	for _, m := range pending {
 		if active, ok := storagesMap.Load(m.path); !ok || active != m.storage {
 			return errs.StorageNotFound
 		}
-		r.admitted[m.id] = true
+		admission.admitted[m.id] = true
 	}
-	return r.ctx.Err()
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	return context.Cause(waitCtx)
 }

@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
@@ -380,38 +379,24 @@ func getStoragesByPath(path string) []driver.Driver {
 // for example, there are: /a/b,/a/c,/a/d/e,/a/b.balance1,/av
 // GetStorageVirtualFilesByPath(/a) => b,c,d
 func GetStorageVirtualFilesByPath(prefix string) []model.Obj {
-	return getStorageVirtualFilesByPath(prefix, nil, "")
+	return getStorageVirtualFilesByPath(prefix, "", false, false)
 }
 
 func GetStorageVirtualFilesWithDetailsByPath(ctx context.Context, prefix string, hideDetails, refresh bool, filterByName string) []model.Obj {
-	if hideDetails {
-		return getStorageVirtualFilesByPath(prefix, nil, filterByName)
+	files := getStorageVirtualFilesByPath(prefix, filterByName, !hideDetails, refresh)
+	if !hideDetails {
+		LoadStorageDetails(ctx, files)
 	}
-	return getStorageVirtualFilesByPath(prefix, func(d driver.Driver, obj model.Obj) model.Obj {
-		if _, ok := obj.(*model.ObjStorageDetails); ok {
-			return obj
-		}
-		ret := &model.ObjStorageDetails{
-			Obj:            obj,
-			StorageDetails: nil,
-		}
-		// Queue time belongs to the HTTP request, before the probe timeout.
-		if err := AdmitFileAPIMounts(ctx, d); err != nil {
-			return ret
-		}
-		waitCtx, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		details, err := GetStorageDetails(waitCtx, d, refresh)
-		if err != nil && !errors.Is(err, errs.NotImplement) && !errors.Is(err, errs.StorageNotInit) &&
-			!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
-			log.Errorf("failed get %s storage details: %+v", d.GetStorage().MountPath, err)
-		}
-		ret.StorageDetails = details
-		return ret
-	}, filterByName)
+	return files
 }
 
-func getStorageVirtualFilesByPath(prefix string, rootCallback func(driver.Driver, model.Obj) model.Obj, filterByName string) []model.Obj {
+// GetStorageVirtualFilesForList leaves detail probes until the list has
+// applied its ordinary visibility filters.
+func GetStorageVirtualFilesForList(prefix string, withDetails, refresh bool) []model.Obj {
+	return getStorageVirtualFilesByPath(prefix, "", withDetails, refresh)
+}
+
+func getStorageVirtualFilesByPath(prefix, filterByName string, withDetails, refresh bool) []model.Obj {
 	files := make([]model.Obj, 0)
 	storages := storagesMap.Values()
 	sort.Slice(storages, func(i, j int) bool {
@@ -425,7 +410,10 @@ func getStorageVirtualFilesByPath(prefix string, rootCallback func(driver.Driver
 		prefix += "/"
 	}
 	set := make(map[string]int)
-	var wg sync.WaitGroup
+	var roots map[int]driver.Driver
+	if withDetails {
+		roots = make(map[int]driver.Driver)
+	}
 	for _, v := range storages {
 		// Exclude prefix itself and non prefix
 		p, found := strings.CutPrefix(utils.GetActualMountPath(v.GetStorage().MountPath), prefix)
@@ -440,12 +428,8 @@ func getStorageVirtualFilesByPath(prefix string, rootCallback func(driver.Driver
 		if idx, ok := set[name]; ok {
 			if !found {
 				files[idx].(*model.Object).Mask = model.Locked | model.Virtual
-				if rootCallback != nil {
-					wg.Add(1)
-					go func() {
-						defer wg.Done()
-						files[idx] = rootCallback(v, files[idx])
-					}()
+				if withDetails && roots[idx] == nil {
+					roots[idx] = v
 				}
 			}
 			continue
@@ -457,23 +441,17 @@ func getStorageVirtualFilesByPath(prefix string, rootCallback func(driver.Driver
 			IsFolder: true,
 		}
 		if !found {
-			idx := len(files)
 			obj.Mask = model.Locked | model.Virtual
-			files = append(files, obj)
-			if rootCallback != nil {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					files[idx] = rootCallback(v, files[idx])
-				}()
+			if withDetails {
+				roots[len(files)] = v
 			}
 		} else {
 			obj.Mask = model.ReadOnly | model.Virtual
-			files = append(files, obj)
 		}
+		files = append(files, obj)
 	}
-	if rootCallback != nil {
-		wg.Wait()
+	for idx, storage := range roots {
+		files[idx] = DeferStorageDetails(files[idx], storage, refresh)
 	}
 	return files
 }
