@@ -66,6 +66,37 @@ type MoveCopyReq struct {
 	FollowSeed   bool     `json:"follow_seed"`
 }
 
+// prepareMoveCopy resolves all requested file paths before overwrite checks or
+// task submission, so the same request can enter both mount queues together.
+func prepareMoveCopy(c *gin.Context, req *MoveCopyReq, srcDir, dstDir string) ([]string, bool) {
+	if !strings.HasSuffix(srcDir, "/") {
+		srcDir += "/"
+	}
+	targets := []string{dstDir}
+	sourcePaths := make([]string, len(req.Names))
+	for i, name := range req.Names {
+		if err := checkRelativePath(name); err != nil {
+			common.ErrorResp(c, err, 403)
+			return nil, false
+		}
+		srcPath := stdpath.Join(srcDir, name)
+		if !strings.HasPrefix(srcPath+"/", srcDir) {
+			continue
+		}
+		sourcePaths[i] = srcPath
+		targets = append(targets, srcPath)
+		if !req.Overwrite {
+			base := stdpath.Base(srcPath)
+			if base == "." || base == "/" {
+				common.ErrorStrResp(c, fmt.Sprintf("invalid file name [%s]", name), 400)
+				return nil, false
+			}
+			targets = append(targets, stdpath.Join(dstDir, base))
+		}
+	}
+	return sourcePaths, len(targets) == 1 || admitFileAPIPaths(c, targets...)
+}
+
 // FsMove performs batch move (individual item permission checks skipped for performance).
 func FsMove(c *gin.Context) {
 	var req MoveCopyReq
@@ -110,46 +141,32 @@ func FsMove(c *gin.Context) {
 		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}
-	if !strings.HasSuffix(srcDir, "/") {
-		srcDir += "/"
+	sourcePaths, ok := prepareMoveCopy(c, &req, srcDir, dstDir)
+	if !ok {
+		return
 	}
-	for i, name := range req.Names {
-		if err := checkRelativePath(name); err != nil {
-			common.ErrorResp(c, err, 403)
-			return
-		}
-		// ensure req.Names is not a relative path
-		srcPath := stdpath.Join(srcDir, name)
-		if !strings.HasPrefix(srcPath+"/", srcDir) {
-			req.Names[i] = ""
+	for i, srcPath := range sourcePaths {
+		if srcPath == "" || req.Overwrite {
 			continue
 		}
-		req.Names[i] = srcPath
-		if !req.Overwrite {
-			base := stdpath.Base(srcPath)
-			if base == "." || base == "/" {
-				common.ErrorStrResp(c, fmt.Sprintf("invalid file name [%s]", name), 400)
+		base := stdpath.Base(srcPath)
+		if res, _ := fs.Get(c.Request.Context(), stdpath.Join(dstDir, base), &fs.GetArgs{NoLog: true}); res != nil {
+			if !req.SkipExisting {
+				common.ErrorStrResp(c, fmt.Sprintf("file [%s] exists", req.Names[i]), 403)
 				return
 			}
-			if res, _ := fs.Get(c.Request.Context(), stdpath.Join(dstDir, base), &fs.GetArgs{NoLog: true}); res != nil {
-				if !req.SkipExisting {
-					common.ErrorStrResp(c, fmt.Sprintf("file [%s] exists", name), 403)
-					return
-				}
-				req.Names[i] = ""
-				continue
-			}
+			sourcePaths[i] = ""
 		}
 	}
 
 	// Create all tasks immediately without any synchronous validation
 	// All validation will be done asynchronously in the background
 	var addedTasks []task.TaskExtensionInfo
-	for i, p := range req.Names {
+	for i, p := range sourcePaths {
 		if p == "" {
 			continue
 		}
-		t, err := fs.Move(c.Request.Context(), p, dstDir, len(req.Names) > i+1)
+		t, err := fs.Move(c.Request.Context(), p, dstDir, len(sourcePaths) > i+1)
 		if t != nil {
 			addedTasks = append(addedTasks, t)
 		}
@@ -225,35 +242,21 @@ func FsCopy(c *gin.Context) {
 		return
 	}
 
-	if !strings.HasSuffix(srcDir, "/") {
-		srcDir += "/"
+	sourcePaths, ok := prepareMoveCopy(c, &req, srcDir, dstDir)
+	if !ok {
+		return
 	}
-	for i, name := range req.Names {
-		if err := checkRelativePath(name); err != nil {
-			common.ErrorResp(c, err, 403)
-			return
-		}
-		// ensure req.Names is not a relative path
-		srcPath := stdpath.Join(srcDir, name)
-		if !strings.HasPrefix(srcPath+"/", srcDir) {
-			req.Names[i] = ""
+	for i, srcPath := range sourcePaths {
+		if srcPath == "" || req.Overwrite {
 			continue
 		}
-		req.Names[i] = srcPath
-		if !req.Overwrite {
-			base := stdpath.Base(srcPath)
-			if base == "." || base == "/" {
-				common.ErrorStrResp(c, fmt.Sprintf("invalid file name [%s]", name), 400)
+		base := stdpath.Base(srcPath)
+		if res, _ := fs.Get(c.Request.Context(), stdpath.Join(dstDir, base), &fs.GetArgs{NoLog: true}); res != nil {
+			if !req.SkipExisting && !req.Merge {
+				common.ErrorStrResp(c, fmt.Sprintf("file [%s] exists", req.Names[i]), 403)
 				return
-			}
-			if res, _ := fs.Get(c.Request.Context(), stdpath.Join(dstDir, base), &fs.GetArgs{NoLog: true}); res != nil {
-				if !req.SkipExisting && !req.Merge {
-					common.ErrorStrResp(c, fmt.Sprintf("file [%s] exists", name), 403)
-					return
-				} else if !req.Merge || !res.IsDir() {
-					req.Names[i] = ""
-					continue
-				}
+			} else if !req.Merge || !res.IsDir() {
+				sourcePaths[i] = ""
 			}
 		}
 	}
@@ -261,15 +264,15 @@ func FsCopy(c *gin.Context) {
 	// Create all tasks immediately without any synchronous validation
 	// All validation will be done asynchronously in the background
 	var addedTasks []task.TaskExtensionInfo
-	for i, p := range req.Names {
+	for i, p := range sourcePaths {
 		if p == "" {
 			continue
 		}
 		var t task.TaskExtensionInfo
 		if req.Merge {
-			t, err = fs.Merge(c.Request.Context(), p, dstDir, len(req.Names) > i+1)
+			t, err = fs.Merge(c.Request.Context(), p, dstDir, len(sourcePaths) > i+1)
 		} else {
-			t, err = fs.Copy(c.Request.Context(), p, dstDir, len(req.Names) > i+1)
+			t, err = fs.Copy(c.Request.Context(), p, dstDir, len(sourcePaths) > i+1)
 		}
 		if t != nil {
 			addedTasks = append(addedTasks, t)
@@ -340,6 +343,9 @@ func FsRename(c *gin.Context) {
 	if !req.Overwrite {
 		dstPath := stdpath.Join(stdpath.Dir(reqPath), req.Name)
 		if dstPath != reqPath {
+			if !admitFileAPIPaths(c, reqPath, dstPath) {
+				return
+			}
 			if res, _ := fs.Get(c.Request.Context(), dstPath, &fs.GetArgs{NoLog: true}); res != nil {
 				common.ErrorStrResp(c, fmt.Sprintf("file [%s] exists", req.Name), 403)
 				return
@@ -416,6 +422,9 @@ func FsRemove(c *gin.Context) {
 			continue
 		}
 		req.Names[i] = fullPath
+	}
+	if !admitFileAPIPaths(c, req.Names...) {
+		return
 	}
 	for _, path := range req.Names {
 		if path == "" {
@@ -616,7 +625,7 @@ func Link(c *gin.Context) {
 	//rawPath := stdpath.Join(user.BasePath, req.Path)
 	// why need not join base_path? because it's always the full path
 	rawPath := req.Path
-	storage, err := fs.GetStorage(rawPath, &fs.GetStoragesArgs{})
+	storage, err := fs.GetStorage(rawPath, &fs.GetStoragesArgs{Context: c.Request.Context()})
 	if err != nil {
 		common.ErrorResp(c, err, 500)
 		return

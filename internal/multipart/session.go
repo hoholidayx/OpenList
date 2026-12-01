@@ -56,6 +56,12 @@ var (
 // op.Put directly so the driver's progress callback can be observed.
 // It is a variable so session tests can stub the storage layer out.
 var putFile = func(ctx context.Context, dstDirPath string, fs *stream.FileStream, up driver.UpdateProgress) error {
+	if target, ok := ctx.Value(uploadTargetKey{}).(*uploadTarget); ok {
+		if err := target.checkMounted(); err != nil {
+			return err
+		}
+		return op.Put(ctx, target.storage, target.actualDir, fs, up)
+	}
 	storage, dstDirActualPath, err := op.GetStorageAndActualPath(dstDirPath)
 	if err != nil {
 		return err
@@ -80,6 +86,7 @@ type Session struct {
 	Modified  time.Time
 	Hashes    map[*utils.HashType]string
 	Creator   *model.User
+	target    *uploadTarget
 
 	mu       sync.Mutex
 	state    State
@@ -153,6 +160,9 @@ func (s *Session) Snapshot() SessionSnapshot {
 
 // InitReq carries everything the handler parsed from the init request.
 type InitReq struct {
+	Context   context.Context
+	Storage   driver.Driver
+	ActualDir string
 	User      *model.User
 	Path      string // full destination path, already user-joined
 	Size      int64
@@ -250,14 +260,18 @@ func (m *Manager) gc() {
 
 // terminate aborts a session (if still receiving) and drops it from the maps.
 func (m *Manager) terminate(s *Session, cause error) {
+	s.stop(cause)
+	m.remove(s)
+}
+
+func (s *Session) stop(cause error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.state == StateReceiving {
 		s.state = StateAborted
 		s.err = cause
 	}
 	s.killAttemptLocked()
-	s.mu.Unlock()
-	m.remove(s)
 }
 
 // killAttemptLocked stops the running pipeline attempt: the context cancel
@@ -296,6 +310,18 @@ func (m *Manager) get(user *model.User, id string) (*Session, error) {
 	return s, nil
 }
 
+func (m *Manager) getForRequest(ctx context.Context, user *model.User, id string) (*Session, error) {
+	s, err := m.get(user, id)
+	if err != nil || s.target == nil {
+		return s, err
+	}
+	if err := admitUploadTargets(ctx, s.target); err != nil {
+		return nil, err
+	}
+	// A session can expire or be aborted while this HTTP request waits.
+	return m.get(user, id)
+}
+
 // Init creates a session and starts its pipeline, or returns the live session
 // for the same (user, path, size) so an interrupted client resumes implicitly.
 func (m *Manager) Init(req InitReq) (SessionSnapshot, bool, error) {
@@ -307,32 +333,61 @@ func (m *Manager) Init(req InitReq) (SessionSnapshot, bool, error) {
 		return SessionSnapshot{}, false, fmt.Errorf("invalid chunk size %d", req.ChunkSize)
 	}
 	key := sessionKey(req.User.ID, req.Path, req.Size)
+	var target *uploadTarget
+	if req.Storage != nil {
+		target = &uploadTarget{storage: req.Storage, mountPath: req.Storage.GetStorage().MountPath, actualDir: req.ActualDir}
+	}
 
-	m.mu.Lock()
-	if id, ok := m.byKey[key]; ok {
-		if s, ok := m.byID[id]; ok {
-			s.mu.Lock()
-			st := s.state
-			s.mu.Unlock()
+	for {
+		m.mu.Lock()
+		previous := m.byID[m.byKey[key]]
+		m.mu.Unlock()
+		var previousTarget *uploadTarget
+		if previous != nil && (previous.target == nil || previous.target.checkMounted() == nil) {
+			previousTarget = previous.target
+			previous.mu.Lock()
+			st := previous.state
+			previous.mu.Unlock()
 			// failed_retriable resumes unconditionally: nothing of the old
 			// attempt survives except CRCs, and the re-fill CRC check catches
 			// a changed file. A receiving session still holds data, so it only
 			// resumes when hashes prove it is the same file.
 			if st == StateFailedRetriable ||
-				(st == StateReceiving && hashesQualifyResume(s.Hashes, req.Hashes)) {
-				m.mu.Unlock()
+				(st == StateReceiving && hashesQualifyResume(previous.Hashes, req.Hashes)) {
+				s, err := m.getForRequest(req.Context, req.User, previous.ID)
+				if errors.Is(err, ErrSessionNotFound) {
+					continue
+				}
+				if err != nil {
+					return SessionSnapshot{}, false, err
+				}
 				s.touch()
 				return s.Snapshot(), true, nil
 			}
-			// finished session, or same path+size without proof of identity:
-			// drop the old session and start fresh
-			m.mu.Unlock()
-			m.terminate(s, errors.New("superseded by a new upload of the same path and size"))
-			m.mu.Lock()
 		}
+		if err := admitUploadTargets(req.Context, target, previousTarget); err != nil {
+			return SessionSnapshot{}, false, err
+		}
+		m.mu.Lock()
+		if m.byID[m.byKey[key]] != previous {
+			m.mu.Unlock()
+			continue
+		}
+		defer m.mu.Unlock()
+		if req.Context != nil && req.Context.Err() != nil {
+			return SessionSnapshot{}, false, req.Context.Err()
+		}
+		if previous != nil {
+			previous.stop(errors.New("superseded by a new upload of the same path and size"))
+			delete(m.byID, previous.ID)
+			delete(m.byKey, key)
+		}
+		snapshot, err := m.createSessionLocked(req, key, target)
+		return snapshot, false, err
 	}
-	m.mu.Unlock()
+}
 
+func (m *Manager) createSessionLocked(req InitReq, key string, target *uploadTarget) (SessionSnapshot, error) {
 	dstDir, name := stdpath.Split(req.Path)
 	s := &Session{
 		ID:        uuid.NewString(),
@@ -345,6 +400,7 @@ func (m *Manager) Init(req InitReq) (SessionSnapshot, bool, error) {
 		Modified:  req.Modified,
 		Hashes:    req.Hashes,
 		Creator:   req.User,
+		target:    target,
 		state:     StateReceiving,
 	}
 	s.touch()
@@ -352,17 +408,15 @@ func (m *Manager) Init(req InitReq) (SessionSnapshot, bool, error) {
 	s.mu.Lock()
 	if err := m.startAttemptLocked(s); err != nil {
 		s.mu.Unlock()
-		return SessionSnapshot{}, false, err
+		return SessionSnapshot{}, err
 	}
 	s.Total = s.win.TotalChunks()
 	snap := s.snapshotLocked()
 	s.mu.Unlock()
 
-	m.mu.Lock()
 	m.byID[s.ID] = s
 	m.byKey[key] = s.ID
-	m.mu.Unlock()
-	return snap, false, nil
+	return snap, nil
 }
 
 // startAttemptLocked builds a fresh window and spawns the pipeline goroutine.
@@ -372,7 +426,11 @@ func (m *Manager) startAttemptLocked(s *Session) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), conf.UserKey, s.Creator))
+	base := context.WithValue(context.Background(), conf.UserKey, s.Creator)
+	if s.target != nil {
+		base = context.WithValue(base, uploadTargetKey{}, s.target)
+	}
+	ctx, cancel := context.WithCancel(base)
 	done := make(chan struct{})
 	s.win = win
 	s.cancel = cancel
@@ -458,8 +516,8 @@ func isPermanentPutError(err error) bool {
 
 // Chunk feeds one chunk into the session. Re-sending chunk 0 to a
 // failed_retriable session re-fills it: a fresh window and pipeline attempt.
-func (m *Manager) Chunk(user *model.User, id string, idx int, body io.Reader) (SessionSnapshot, error) {
-	s, err := m.get(user, id)
+func (m *Manager) Chunk(ctx context.Context, user *model.User, id string, idx int, body io.Reader) (SessionSnapshot, error) {
+	s, err := m.getForRequest(ctx, user, id)
 	if err != nil {
 		return SessionSnapshot{}, err
 	}
@@ -537,7 +595,7 @@ func (m *Manager) Chunk(user *model.User, id string, idx int, body io.Reader) (S
 // Complete waits for the pipeline outcome. It refuses to block while chunks
 // are still missing, so a buggy client cannot park a connection for the TTL.
 func (m *Manager) Complete(ctx context.Context, user *model.User, id string) (SessionSnapshot, error) {
-	s, err := m.get(user, id)
+	s, err := m.getForRequest(ctx, user, id)
 	if err != nil {
 		return SessionSnapshot{}, err
 	}
@@ -576,8 +634,8 @@ func (m *Manager) Complete(ctx context.Context, user *model.User, id string) (Se
 }
 
 // Status looks a session up by id.
-func (m *Manager) Status(user *model.User, id string) (SessionSnapshot, error) {
-	s, err := m.get(user, id)
+func (m *Manager) Status(ctx context.Context, user *model.User, id string) (SessionSnapshot, error) {
+	s, err := m.getForRequest(ctx, user, id)
 	if err != nil {
 		return SessionSnapshot{}, err
 	}
@@ -586,19 +644,19 @@ func (m *Manager) Status(user *model.User, id string) (SessionSnapshot, error) {
 }
 
 // Find looks a live session up by destination path and size, for resume discovery.
-func (m *Manager) Find(user *model.User, path string, size int64) (SessionSnapshot, error) {
+func (m *Manager) Find(ctx context.Context, user *model.User, path string, size int64) (SessionSnapshot, error) {
 	m.mu.Lock()
 	id, ok := m.byKey[sessionKey(user.ID, path, size)]
 	m.mu.Unlock()
 	if !ok {
 		return SessionSnapshot{}, ErrSessionNotFound
 	}
-	return m.Status(user, id)
+	return m.Status(ctx, user, id)
 }
 
 // Abort cancels the pipeline and forgets the session immediately.
-func (m *Manager) Abort(user *model.User, id string) error {
-	s, err := m.get(user, id)
+func (m *Manager) Abort(ctx context.Context, user *model.User, id string) error {
+	s, err := m.getForRequest(ctx, user, id)
 	if err != nil {
 		return err
 	}

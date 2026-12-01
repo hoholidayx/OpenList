@@ -175,13 +175,16 @@ func copyNamedInStorage(ctx context.Context, storage driver.Driver, srcPath, dst
 }
 
 func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath, dstName string, skipHook ...bool) (task.TaskExtensionInfo, error) {
-	srcStorage, srcObjActualPath, err := op.GetStorageAndActualPath(srcObjPath)
+	srcStorage, srcObjActualPath, err := op.ResolveFileAPIPath(ctx, srcObjPath)
 	if err != nil {
 		return nil, errors.WithMessage(err, "failed get src storage")
 	}
-	dstStorage, dstDirActualPath, err := op.GetStorageAndActualPath(dstDirPath)
+	dstStorage, dstDirActualPath, err := op.ResolveFileAPIPath(ctx, dstDirPath)
 	if err != nil {
 		return nil, errors.WithMessage(err, "failed get dst storage")
+	}
+	if err := op.AdmitFileAPIMounts(ctx, srcStorage, dstStorage); err != nil {
+		return nil, err
 	}
 
 	if srcStorage.GetStorage() == dstStorage.GetStorage() {

@@ -43,6 +43,9 @@ func Search(c *gin.Context) {
 		common.ErrorResp(c, err, 400)
 		return
 	}
+	if !admitFileAPIPaths(c, req.Parent) {
+		return
+	}
 	nodes, total, err := search.SearchFiltered(c, req.SearchReq, func(node model.SearchNode) bool {
 		return isSearchNodeAccessible(user, node, req.Password, op.GetNearestMeta)
 	})

@@ -80,19 +80,13 @@ func MultipartInit(c *gin.Context) {
 		}
 	}
 	overwrite := c.GetHeader("Overwrite") != "false"
-	if !overwrite {
-		if res, _ := fs.Get(c.Request.Context(), path, &fs.GetArgs{NoLog: true}); res != nil {
-			common.ErrorStrResp(c, "file exists", 403)
-			return
-		}
-	}
 	dir, name := stdpath.Split(path)
 	if shouldIgnoreSystemFile(name) {
 		common.ErrorStrResp(c, errs.IgnoredSystemFile.Error(), 403)
 		return
 	}
 	// fail fast on unusable destinations instead of letting the pipeline discover it
-	storage, _, err := op.GetStorageAndActualPath(dir)
+	storage, actualDir, err := op.ResolveFileAPIPath(c.Request.Context(), dir)
 	if err != nil {
 		common.ErrorResp(c, err, 500)
 		return
@@ -100,6 +94,15 @@ func MultipartInit(c *gin.Context) {
 	if storage.Config().NoUpload {
 		common.ErrorResp(c, errs.UploadNotSupported, 405)
 		return
+	}
+	if !overwrite {
+		if !admitFileAPIPaths(c, dir, path) {
+			return
+		}
+		if res, _ := fs.Get(c.Request.Context(), path, &fs.GetArgs{NoLog: true}); res != nil {
+			common.ErrorStrResp(c, "file exists", 403)
+			return
+		}
 	}
 	h := make(map[*utils.HashType]string)
 	if md5 := c.GetHeader("X-File-Md5"); md5 != "" {
@@ -116,6 +119,9 @@ func MultipartInit(c *gin.Context) {
 		mimetype = utils.GetMimeType(name)
 	}
 	snap, resumed, err := multipart.DefaultManager.Init(multipart.InitReq{
+		Context:   c.Request.Context(),
+		Storage:   storage,
+		ActualDir: actualDir,
 		User:      user,
 		Path:      path,
 		Size:      size,
@@ -143,7 +149,7 @@ func MultipartChunk(c *gin.Context) {
 		common.ErrorStrResp(c, "invalid X-Chunk-Index header", 400)
 		return
 	}
-	snap, err := multipart.DefaultManager.Chunk(user, id, idx, c.Request.Body)
+	snap, err := multipart.DefaultManager.Chunk(c.Request.Context(), user, id, idx, c.Request.Body)
 	// Answer only after the request body is consumed — on EVERY path. Flow
 	// control (429), absorbed chunks and validation errors would otherwise
 	// respond while the browser is still streaming the body, which it reports
@@ -180,7 +186,7 @@ func MultipartComplete(c *gin.Context) {
 func MultipartStatus(c *gin.Context) {
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
 	if id := c.Query("upload_id"); id != "" {
-		snap, err := multipart.DefaultManager.Status(user, id)
+		snap, err := multipart.DefaultManager.Status(c.Request.Context(), user, id)
 		if err != nil {
 			common.ErrorResp(c, err, multipartErrCode(err))
 			return
@@ -198,7 +204,7 @@ func MultipartStatus(c *gin.Context) {
 		common.ErrorStrResp(c, "status lookup requires upload_id, or path and size", 400)
 		return
 	}
-	snap, err := multipart.DefaultManager.Find(user, path, size)
+	snap, err := multipart.DefaultManager.Find(c.Request.Context(), user, path, size)
 	if err != nil {
 		common.ErrorResp(c, err, multipartErrCode(err))
 		return
@@ -209,7 +215,7 @@ func MultipartStatus(c *gin.Context) {
 // MultipartAbort cancels the pipeline and discards the session.
 func MultipartAbort(c *gin.Context) {
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
-	if err := multipart.DefaultManager.Abort(user, c.GetHeader("X-Upload-Id")); err != nil {
+	if err := multipart.DefaultManager.Abort(c.Request.Context(), user, c.GetHeader("X-Upload-Id")); err != nil {
 		common.ErrorResp(c, err, multipartErrCode(err))
 		return
 	}
@@ -223,6 +229,8 @@ func multipartErrCode(err error) int {
 	case errors.Is(err, multipart.ErrChunkInFlight):
 		return 409
 	case errors.Is(err, multipart.ErrSessionNotFound):
+		return 404
+	case errors.Is(err, errs.StorageNotFound):
 		return 404
 	case errors.Is(err, multipart.ErrNotOwner):
 		return 403

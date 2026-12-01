@@ -97,14 +97,24 @@ func (d *Alias) getRootsAndPath(path string) (roots []string, sub string) {
 }
 
 func (d *Alias) link(ctx context.Context, reqPath string, args model.LinkArgs) (*model.Link, model.Obj, error) {
-	storage, reqActualPath, err := op.GetStorageAndActualPath(reqPath)
+	storage, reqActualPath, err := op.ResolveFileAPIPath(ctx, reqPath)
 	if err != nil {
 		return nil, nil, err
 	}
 	if args.Redirect && common.ShouldProxy(storage, stdpath.Base(reqPath)) {
-		return nil, nil, nil
+		return nil, nil, op.AdmitFileAPIMounts(ctx, storage)
 	}
 	return op.Link(ctx, storage, reqActualPath, args)
+}
+
+func admitFileAPIObjects(ctx context.Context, groups ...BalancedObjs) error {
+	var paths []string
+	for _, group := range groups {
+		for _, obj := range group {
+			paths = append(paths, obj.GetPath())
+		}
+	}
+	return op.AdmitFileAPIPaths(ctx, paths...)
 }
 
 func isConsistent(a, b model.Obj) bool {
@@ -347,7 +357,7 @@ func (d *Alias) getCopyObjs(ctx context.Context, srcObj, dstDir model.Obj) (Bala
 	dstStorageMap := make(map[string][]model.Obj)
 	allocatingDst := make(map[model.Obj]struct{})
 	for _, o := range dstObjs {
-		storage, e := fs.GetStorage(o.GetPath(), &fs.GetStoragesArgs{})
+		storage, e := fs.GetStorage(o.GetPath(), &fs.GetStoragesArgs{Context: ctx})
 		if e != nil {
 			return nil, nil, errors.WithMessagef(e, "cannot copy to virtual path [%s]", o.GetPath())
 		}
@@ -405,7 +415,7 @@ func (d *Alias) getMoveObjs(ctx context.Context, srcObj, dstDir model.Obj) (Bala
 	dstStorageMap := make(map[string][]model.Obj)
 	allocatingDst := make(map[model.Obj]struct{})
 	for _, o := range dstObjs {
-		storage, e := fs.GetStorage(o.GetPath(), &fs.GetStoragesArgs{})
+		storage, e := fs.GetStorage(o.GetPath(), &fs.GetStoragesArgs{Context: ctx})
 		if e != nil {
 			return nil, nil, errors.WithMessagef(e, "cannot move to virtual path [%s]", o.GetPath())
 		}
@@ -416,7 +426,7 @@ func (d *Alias) getMoveObjs(ctx context.Context, srcObj, dstDir model.Obj) (Bala
 	srcObjs := make(BalancedObjs, 0, len(tmpSrcObjs))
 	restSrcObjs := make(BalancedObjs, 0, len(tmpSrcObjs)-len(dstObjs))
 	for _, src := range tmpSrcObjs {
-		storage, e := fs.GetStorage(src.GetPath(), &fs.GetStoragesArgs{})
+		storage, e := fs.GetStorage(src.GetPath(), &fs.GetStoragesArgs{Context: ctx})
 		if e != nil {
 			continue
 		}
@@ -445,7 +455,7 @@ func (d *Alias) getMoveObjs(ctx context.Context, srcObj, dstDir model.Obj) (Bala
 }
 
 func (d *Alias) getArchiveMeta(ctx context.Context, reqPath string, args model.ArchiveArgs) (model.ArchiveMeta, error) {
-	storage, reqActualPath, err := op.GetStorageAndActualPath(reqPath)
+	storage, reqActualPath, err := op.ResolveFileAPIPath(ctx, reqPath)
 	if err != nil {
 		return nil, err
 	}
@@ -459,7 +469,7 @@ func (d *Alias) getArchiveMeta(ctx context.Context, reqPath string, args model.A
 }
 
 func (d *Alias) listArchive(ctx context.Context, reqPath string, args model.ArchiveInnerArgs) ([]model.Obj, error) {
-	storage, reqActualPath, err := op.GetStorageAndActualPath(reqPath)
+	storage, reqActualPath, err := op.ResolveFileAPIPath(ctx, reqPath)
 	if err != nil {
 		return nil, err
 	}
@@ -473,7 +483,7 @@ func (d *Alias) listArchive(ctx context.Context, reqPath string, args model.Arch
 }
 
 func (d *Alias) extract(ctx context.Context, reqPath string, args model.ArchiveInnerArgs) (*model.Link, error) {
-	storage, reqActualPath, err := op.GetStorageAndActualPath(reqPath)
+	storage, reqActualPath, err := op.ResolveFileAPIPath(ctx, reqPath)
 	if err != nil {
 		return nil, err
 	}

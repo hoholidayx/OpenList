@@ -256,6 +256,9 @@ func (task *detailsTask) wait(ctx context.Context) (*model.StorageDetails, error
 }
 
 func GetStorageDetails(ctx context.Context, storage driver.Driver, refresh ...bool) (*model.StorageDetails, error) {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return nil, err
+	}
 	task, cached, err := prepareStorageDetails(ctx, storage, utils.IsBool(refresh...), storageDetailsSettings())
 	if err != nil || task == nil {
 		return cached, err

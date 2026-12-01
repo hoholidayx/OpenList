@@ -10,6 +10,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/net"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
@@ -20,7 +21,7 @@ import (
 func Down(c *gin.Context) {
 	rawPath := c.Request.Context().Value(conf.PathKey).(string)
 	filename := stdpath.Base(rawPath)
-	storage, err := fs.GetStorage(rawPath, &fs.GetStoragesArgs{})
+	storage, err := fs.GetStorage(rawPath, &fs.GetStoragesArgs{Context: c.Request.Context()})
 	if err != nil {
 		common.ErrorPage(c, err, 500)
 		return
@@ -29,6 +30,10 @@ func Down(c *gin.Context) {
 		Proxy(c)
 		return
 	} else {
+		if err := op.AdmitFileAPIMounts(c.Request.Context(), storage); err != nil {
+			common.ErrorPage(c, err, 500)
+			return
+		}
 		link, _, err := fs.Link(c.Request.Context(), rawPath, model.LinkArgs{
 			IP:       c.ClientIP(),
 			Header:   c.Request.Header,
@@ -46,7 +51,7 @@ func Down(c *gin.Context) {
 func Proxy(c *gin.Context) {
 	rawPath := c.Request.Context().Value(conf.PathKey).(string)
 	filename := stdpath.Base(rawPath)
-	storage, err := fs.GetStorage(rawPath, &fs.GetStoragesArgs{})
+	storage, err := fs.GetStorage(rawPath, &fs.GetStoragesArgs{Context: c.Request.Context()})
 	if err != nil {
 		common.ErrorPage(c, err, 500)
 		return
@@ -54,6 +59,10 @@ func Proxy(c *gin.Context) {
 	// 支持 ?force 参数强制代理（用于媒体库等需要 JS 加载文件内容的场景，避免 CORS 问题）
 	_, forceProxy := c.GetQuery("force")
 	if forceProxy || canProxy(storage, filename) {
+		if err := op.AdmitFileAPIMounts(c.Request.Context(), storage); err != nil {
+			common.ErrorPage(c, err, 500)
+			return
+		}
 		if _, ok := c.GetQuery("d"); !ok {
 			if url := common.GenerateDownProxyURL(storage.GetStorage(), rawPath); url != "" {
 				c.Redirect(302, url)

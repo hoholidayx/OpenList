@@ -138,7 +138,7 @@ func (d *Alias) Get(ctx context.Context, path string) (model.Obj, error) {
 		}
 		obj = &ret
 		if d.ProviderPassThrough && !obj.IsDir() {
-			if storage, err := fs.GetStorage(rawPath, &fs.GetStoragesArgs{}); err == nil {
+			if storage, err := fs.GetStorage(rawPath, &fs.GetStoragesArgs{Context: ctx}); err == nil {
 				obj = &model.ObjectProvider{
 					Object: ret,
 					Provider: model.Provider{
@@ -346,7 +346,7 @@ func (d *Alias) Link(ctx context.Context, file model.Obj, args model.LinkArgs) (
 func (d *Alias) Other(ctx context.Context, args model.OtherArgs) (interface{}, error) {
 	// Other 不应负载均衡，这是因为前端是否调用 /fs/other 的判断条件是返回的 provider 的值
 	// 而 ProviderPassThrough 开启时，返回的 provider 固定为第一个 obj 的后端驱动
-	storage, actualPath, err := op.GetStorageAndActualPath(args.Obj.GetPath())
+	storage, actualPath, err := op.ResolveFileAPIPath(ctx, args.Obj.GetPath())
 	if err != nil {
 		return nil, err
 	}
@@ -360,8 +360,15 @@ func (d *Alias) Other(ctx context.Context, args model.OtherArgs) (interface{}, e
 func (d *Alias) MakeDir(ctx context.Context, parentDir model.Obj, dirName string) error {
 	objs, err := d.getWriteObjs(ctx, parentDir)
 	if err == nil {
-		for _, obj := range objs {
-			err = errors.Join(err, fs.MakeDir(ctx, stdpath.Join(obj.GetPath(), dirName)))
+		paths := make([]string, len(objs))
+		for i, obj := range objs {
+			paths[i] = stdpath.Join(obj.GetPath(), dirName)
+		}
+		if err := op.AdmitFileAPIPaths(ctx, paths...); err != nil {
+			return err
+		}
+		for _, path := range paths {
+			err = errors.Join(err, fs.MakeDir(ctx, path))
 		}
 	}
 	return err
@@ -370,6 +377,9 @@ func (d *Alias) MakeDir(ctx context.Context, parentDir model.Obj, dirName string
 func (d *Alias) Move(ctx context.Context, srcObj, dstDir model.Obj) error {
 	srcs, dsts, err := d.getMoveObjs(ctx, srcObj, dstDir)
 	if err == nil {
+		if err := admitFileAPIObjects(ctx, srcs, dsts); err != nil {
+			return err
+		}
 		for i, dst := range dsts {
 			src := srcs[i]
 			_, e := fs.Move(ctx, src.GetPath(), dst.GetPath())
@@ -387,6 +397,9 @@ func (d *Alias) Move(ctx context.Context, srcObj, dstDir model.Obj) error {
 func (d *Alias) Rename(ctx context.Context, srcObj model.Obj, newName string) error {
 	objs, err := d.getWriteObjs(ctx, srcObj)
 	if err == nil {
+		if err := admitFileAPIObjects(ctx, objs); err != nil {
+			return err
+		}
 		for _, obj := range objs {
 			err = errors.Join(err, fs.Rename(ctx, obj.GetPath(), newName))
 		}
@@ -397,6 +410,9 @@ func (d *Alias) Rename(ctx context.Context, srcObj model.Obj, newName string) er
 func (d *Alias) Copy(ctx context.Context, srcObj, dstDir model.Obj) error {
 	srcs, dsts, err := d.getCopyObjs(ctx, srcObj, dstDir)
 	if err == nil {
+		if err := admitFileAPIObjects(ctx, srcs, dsts); err != nil {
+			return err
+		}
 		for i, src := range srcs {
 			dst := dsts[i]
 			_, e := fs.Copy(ctx, src.GetPath(), dst.GetPath())
@@ -409,6 +425,9 @@ func (d *Alias) Copy(ctx context.Context, srcObj, dstDir model.Obj) error {
 func (d *Alias) Remove(ctx context.Context, obj model.Obj) error {
 	objs, err := d.getWriteObjs(ctx, obj)
 	if err == nil {
+		if err := admitFileAPIObjects(ctx, objs); err != nil {
+			return err
+		}
 		for _, obj := range objs {
 			err = errors.Join(err, fs.Remove(ctx, obj.GetPath()))
 		}
@@ -419,8 +438,11 @@ func (d *Alias) Remove(ctx context.Context, obj model.Obj) error {
 func (d *Alias) Put(ctx context.Context, dstDir model.Obj, s model.FileStreamer, up driver.UpdateProgress) error {
 	objs, err := d.getPutObjs(ctx, dstDir)
 	if err == nil {
+		if err := admitFileAPIObjects(ctx, objs); err != nil {
+			return err
+		}
 		if len(objs) == 1 {
-			storage, reqActualPath, err := op.GetStorageAndActualPath(objs.GetPath())
+			storage, reqActualPath, err := op.ResolveFileAPIPath(ctx, objs.GetPath())
 			if err != nil {
 				return err
 			}

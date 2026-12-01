@@ -174,10 +174,15 @@ func ArchiveInternalExtract(ctx context.Context, path string, args model.Archive
 }
 
 type GetStoragesArgs struct {
+	Context context.Context
 }
 
 func GetStorage(path string, args *GetStoragesArgs) (driver.Driver, error) {
-	storageDriver, _, err := op.GetStorageAndActualPath(path)
+	var ctx context.Context
+	if args != nil {
+		ctx = args.Context
+	}
+	storageDriver, _, err := op.ResolveFileAPIPath(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +198,7 @@ func Other(ctx context.Context, args model.FsOtherArgs) (interface{}, error) {
 }
 
 func PutURL(ctx context.Context, path, dstName, urlStr string) error {
-	storage, dstDirActualPath, err := op.GetStorageAndActualPath(path)
+	storage, dstDirActualPath, err := op.ResolveFileAPIPath(ctx, path)
 	if err != nil {
 		return errors.WithMessage(err, "failed get storage")
 	}

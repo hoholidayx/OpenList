@@ -12,6 +12,9 @@ import (
 
 func get(ctx context.Context, path string, args *GetArgs) (model.Obj, error) {
 	path = utils.FixAndCleanPath(path)
+	if err := op.AdmitFileAPIPaths(ctx, path); err != nil {
+		return nil, err
+	}
 	// maybe a virtual file
 	if path != "/" {
 		dir, name := stdpath.Split(path)
@@ -22,7 +25,7 @@ func get(ctx context.Context, path string, args *GetArgs) (model.Obj, error) {
 			}
 		}
 	}
-	storage, actualPath, err := op.GetStorageAndActualPath(path)
+	storage, actualPath, err := op.ResolveFileAPIPath(ctx, path)
 	if err != nil {
 		// if there are no storage prefix with path, maybe root folder
 		if path == "/" {

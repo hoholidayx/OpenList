@@ -65,6 +65,9 @@ func FsStream(c *gin.Context) {
 		common.ErrorResp(c, err, 403)
 		return
 	}
+	if !admitFileAPIUpload(c, path, overwrite) {
+		return
+	}
 	if !overwrite {
 		if res, _ := fs.Get(c.Request.Context(), path, &fs.GetArgs{NoLog: true}); res != nil {
 			common.ErrorStrResp(c, "file exists", 403)
@@ -185,13 +188,16 @@ func FsForm(c *gin.Context) {
 		common.ErrorResp(c, err, 403)
 		return
 	}
+	if !admitFileAPIUpload(c, path, overwrite) {
+		return
+	}
 	if !overwrite {
 		if res, _ := fs.Get(c.Request.Context(), path, &fs.GetArgs{NoLog: true}); res != nil {
 			common.ErrorStrResp(c, "file exists", 403)
 			return
 		}
 	}
-	storage, err := fs.GetStorage(path, &fs.GetStoragesArgs{})
+	storage, err := fs.GetStorage(path, &fs.GetStoragesArgs{Context: c.Request.Context()})
 	if err != nil {
 		common.ErrorResp(c, err, 400)
 		return

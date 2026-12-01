@@ -29,6 +29,9 @@ func List(ctx context.Context, storage driver.Driver, path string, args model.Li
 }
 
 func list(ctx context.Context, storage driver.Driver, path string, args model.ListArgs, resultValidator func([]model.Obj) error) ([]model.Obj, error) {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return nil, err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return nil, errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -131,6 +134,9 @@ func list(ctx context.Context, storage driver.Driver, path string, args model.Li
 
 // Get object from list of files
 func Get(ctx context.Context, storage driver.Driver, path string, excludeTempObj ...bool) (model.Obj, error) {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return nil, err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return nil, errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -234,6 +240,9 @@ var linkG = singleflight.Group[*objWithLink]{}
 
 // Link get link, if is an url. should have an expiry time
 func Link(ctx context.Context, storage driver.Driver, path string, args model.LinkArgs) (*model.Link, model.Obj, error) {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return nil, nil, err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return nil, nil, errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -296,6 +305,9 @@ func Link(ctx context.Context, storage driver.Driver, path string, args model.Li
 
 // Other api
 func Other(ctx context.Context, storage driver.Driver, args model.FsOtherArgs) (any, error) {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return nil, err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return nil, errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -317,6 +329,9 @@ func Other(ctx context.Context, storage driver.Driver, args model.FsOtherArgs) (
 var mkdirG singleflight.Group[any]
 
 func MakeDir(ctx context.Context, storage driver.Driver, path string) error {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -384,6 +399,9 @@ func MakeDir(ctx context.Context, storage driver.Driver, path string) error {
 }
 
 func Move(ctx context.Context, storage driver.Driver, srcPath, dstDirPath string) error {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -460,6 +478,9 @@ func Move(ctx context.Context, storage driver.Driver, srcPath, dstDirPath string
 }
 
 func Rename(ctx context.Context, storage driver.Driver, srcPath, dstName string) error {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -522,6 +543,9 @@ func Rename(ctx context.Context, storage driver.Driver, srcPath, dstName string)
 
 // Copy Just copy file[s] in a storage
 func Copy(ctx context.Context, storage driver.Driver, srcPath, dstDirPath string) error {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -586,6 +610,9 @@ func Copy(ctx context.Context, storage driver.Driver, srcPath, dstDirPath string
 }
 
 func Remove(ctx context.Context, storage driver.Driver, path string) error {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -625,6 +652,9 @@ func Put(ctx context.Context, storage driver.Driver, dstDirPath string, file mod
 			log.Errorf("failed to close file streamer, %v", err)
 		}
 	}()
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -727,6 +757,9 @@ func Put(ctx context.Context, storage driver.Driver, dstDirPath string, file mod
 }
 
 func PutURL(ctx context.Context, storage driver.Driver, dstDirPath, dstName, url string) error {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -794,6 +827,9 @@ func GetDirectUploadTools(storage driver.Driver) []string {
 }
 
 func GetDirectUploadInfo(ctx context.Context, tool string, storage driver.Driver, dstDirPath, dstName string, fileSize int64, overwrite bool) (any, error) {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return nil, err
+	}
 	du, ok := storage.(driver.DirectUploader)
 	if !ok {
 		return nil, errors.WithStack(errs.NotImplement)

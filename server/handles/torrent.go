@@ -494,7 +494,7 @@ func TorrentRapidUpload(c *gin.Context) {
 	}
 
 	// 获取目标存储
-	storage, dstDirActualPath, err := op.GetStorageAndActualPath(reqPath)
+	storage, dstDirActualPath, err := op.ResolveFileAPIPath(c.Request.Context(), reqPath)
 	if err != nil {
 		common.ErrorResp(c, err, 500)
 		return
@@ -665,7 +665,7 @@ func GenerateTorrentForPath(c *gin.Context) {
 	}
 
 	// 获取存储和文件信息
-	storage, actualPath, err := op.GetStorageAndActualPath(reqPath)
+	storage, actualPath, err := op.ResolveFileAPIPath(c.Request.Context(), reqPath)
 	if err != nil {
 		common.ErrorResp(c, err, 500)
 		return
@@ -1447,7 +1447,7 @@ func SeedCapabilities(c *gin.Context) {
 				common.ErrorResp(c, metaErr, 500, true)
 				return
 			}
-			storage, actualPath, getErr := op.GetStorageAndActualPath(fullPath)
+			storage, actualPath, getErr := op.ResolveFileAPIPath(c.Request.Context(), fullPath)
 			if getErr != nil {
 				common.ErrorResp(c, getErr, 400)
 				return
@@ -1521,9 +1521,12 @@ func SeedCapabilities(c *gin.Context) {
 		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}
-	storage, _, err := op.GetStorageAndActualPath(dstPath)
+	storage, _, err := op.ResolveFileAPIPath(c.Request.Context(), dstPath)
 	if err != nil {
 		common.ErrorResp(c, err, 400)
+		return
+	}
+	if !admitFileAPIMounts(c, storage) {
 		return
 	}
 	rapidUploader := seedRapidUploaderFor(storage)
@@ -1634,7 +1637,7 @@ func rehashSeedFile(c *gin.Context, user *model.User, sourcePath string, pieceSi
 	if !common.CanRead(user, meta, fullPath) {
 		return out, errs.PermissionDenied
 	}
-	storage, actualPath, err := op.GetStorageAndActualPath(fullPath)
+	storage, actualPath, err := op.ResolveFileAPIPath(c.Request.Context(), fullPath)
 	if err != nil {
 		return out, err
 	}
@@ -1854,9 +1857,24 @@ func UpdateSeed(c *gin.Context) {
 	common.SuccessResp(c, result)
 }
 
-// saveSeedFilesToPath saves selected seed files into one target directory.
+func seedSavePath(user *model.User, dstPath string) (string, int, error) {
+	fullPath, err := user.JoinPath(dstPath)
+	if err != nil {
+		return "", 403, err
+	}
+	meta, err := op.GetNearestMeta(fullPath)
+	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
+		return "", 500, err
+	}
+	if (!user.CanWriteContent() && !common.CanWriteContentBypassUserPerms(meta, fullPath)) || !common.CanWrite(user, meta, fullPath) {
+		return "", 403, errs.PermissionDenied
+	}
+	return fullPath, 0, nil
+}
+
+// saveSeedFilesToPath saves selected seed files into one authorized target directory.
 // progress 可为 nil；非 nil 时逐文件上报任务进度（任务本身只是展示载体）。
-func saveSeedFilesToPath(c *gin.Context, user *model.User, seed *torrent.Seed, req SeedQuickSaveReq, dstPath string, rapidOnly bool, allowOffline bool, progress *fs.SeedSaveTask) ([]gin.H, string, string, error) {
+func saveSeedFilesToPath(c *gin.Context, user *model.User, seed *torrent.Seed, req SeedQuickSaveReq, fullPath string, rapidOnly bool, allowOffline bool, progress *fs.SeedSaveTask) ([]gin.H, string, string, error) {
 	results := make([]gin.H, 0, len(seed.Files))
 	// 保存是同步进行的，只有把 IO 绑到任务上下文上，「取消」才能真正中断它；
 	// 没有任务载体时退回请求上下文（客户端断开即停止）。
@@ -1864,18 +1882,7 @@ func saveSeedFilesToPath(c *gin.Context, user *model.User, seed *torrent.Seed, r
 	if progress != nil {
 		ctx = progress.Ctx()
 	}
-	fullPath, err := user.JoinPath(dstPath)
-	if err != nil {
-		return nil, "", "", err
-	}
-	meta, err := op.GetNearestMeta(fullPath)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		return nil, "", "", err
-	}
-	if (!user.CanWriteContent() && !common.CanWriteContentBypassUserPerms(meta, fullPath)) || !common.CanWrite(user, meta, fullPath) {
-		return nil, "", "", errs.PermissionDenied
-	}
-	storage, actualPath, err := op.GetStorageAndActualPath(fullPath)
+	storage, actualPath, err := op.ResolveFileAPIPath(ctx, fullPath)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -2017,38 +2024,32 @@ func resolveSeedTransitPath(req SeedQuickSaveReq) string {
 
 // transferSeedViaTransit first saves to an intermediate directory then relays to the final target.
 func transferSeedViaTransit(c *gin.Context, user *model.User, seed *torrent.Seed, req SeedQuickSaveReq, transitPath string) {
+	if !user.CanCopy() {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return
+	}
+	transitFullPath, _, err := seedSavePath(user, transitPath)
+	if err != nil {
+		common.ErrorResp(c, err, seedSaveErrorCode(err))
+		return
+	}
+	finalDst, code, err := seedSavePath(user, req.Path)
+	if err != nil {
+		common.ErrorResp(c, err, code)
+		return
+	}
+	if !admitFileAPIPaths(c, transitFullPath, finalDst) {
+		return
+	}
 	// 中转保存同样是同步请求，挂一个展示用任务，让「秒传 → 转存」整个过程可见
 	progress := fs.NewSeedSaveTask(c.Request.Context(), user, "transfer seed "+seed.Name)
 	fail := func(err error, code int) {
 		progress.Finish(err)
 		common.ErrorResp(c, err, code)
 	}
-	if !user.CanCopy() {
-		fail(errs.PermissionDenied, 403)
-		return
-	}
-	transitResults, _, _, err := saveSeedFilesToPath(c, user, seed, req, transitPath, false, false, progress)
+	transitResults, _, _, err := saveSeedFilesToPath(c, user, seed, req, transitFullPath, false, false, progress)
 	if err != nil {
 		fail(err, seedSaveErrorCode(err))
-		return
-	}
-	finalDst, err := user.JoinPath(req.Path)
-	if err != nil {
-		fail(err, 403)
-		return
-	}
-	finalMeta, err := op.GetNearestMeta(finalDst)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		fail(err, 500)
-		return
-	}
-	if (!user.CanWriteContent() && !common.CanWriteContentBypassUserPerms(finalMeta, finalDst)) || !common.CanWrite(user, finalMeta, finalDst) {
-		fail(errs.PermissionDenied, 403)
-		return
-	}
-	transitFullPath, err := user.JoinPath(transitPath)
-	if err != nil {
-		fail(err, 403)
 		return
 	}
 	finalResults := make([]gin.H, 0, len(transitResults))
@@ -2222,10 +2223,18 @@ func QuickSaveSeed(c *gin.Context) {
 		transferSeedViaTransit(c, user, seed, req, transitPath)
 		return
 	}
+	fullPath, _, err := seedSavePath(user, req.Path)
+	if err != nil {
+		common.ErrorResp(c, err, seedSaveErrorCode(err))
+		return
+	}
+	if !admitFileAPIPaths(c, fullPath) {
+		return
+	}
 	// 秒传/中转保存本身是同步请求，这里挂一个只在任务列表里展示进度的任务，
 	// 让用户能看到逐文件进度而不是干等 HTTP 响应。
 	progress := fs.NewSeedSaveTask(c.Request.Context(), user, "save seed "+seed.Name)
-	results, driverName, mountPath, err := saveSeedFilesToPath(c, user, seed, req, req.Path, rapidOnly, true, progress)
+	results, driverName, mountPath, err := saveSeedFilesToPath(c, user, seed, req, fullPath, rapidOnly, true, progress)
 	if err != nil {
 		progress.Finish(err)
 		common.ErrorResp(c, err, seedSaveErrorCode(err))

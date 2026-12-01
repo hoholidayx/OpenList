@@ -84,6 +84,9 @@ func FsGetDirectUploadInfo(c *gin.Context) {
 	}
 	overwrite := c.GetHeader("Overwrite") != "false"
 	if !overwrite {
+		if !admitFileAPIPaths(c, path, dstPath) {
+			return
+		}
 		res, err := fs.Get(c.Request.Context(), dstPath, &fs.GetArgs{NoLog: true})
 		if err != nil && !errs.IsObjectNotFound(err) {
 			common.ErrorResp(c, err, 500)

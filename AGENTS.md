@@ -58,3 +58,9 @@ Examples:
 If you are not one of the listed assistants, do not add a `Co-authored-by` trailer.
 
 Instead, ask the human collaborator to provide the exact `Co-authored-by` trailer to use. Do not invent, infer, or generate one yourself.
+
+## Fork Maintenance
+
+- Enforce inbound file API request quotas in the OpenList server. Register the middleware after route authentication and admit requests by the actual storage mount selected by OpenList. Use the mount's positive configured QPS and share its FIFO queue across callers.
+- Prefer existing upstream hooks, instrumentation points, and middleware. Reuse upstream implementations through interfaces, composition, and delegation. Keep fork-specific logic in separate files or packages, with minimal changes to upstream code at the integration points.
+- Keep each fork patch in a small, independent commit and document its upstream baseline and integration points. When syncing with the official upstream, review those points and affected API contracts and run the relevant tests. Adopt equivalent upstream capabilities when available and retire the corresponding local patches.

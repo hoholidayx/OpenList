@@ -51,7 +51,7 @@ func initReq(user *model.User, size, chunkSize int64) InitReq {
 
 func sendChunk(t *testing.T, m *Manager, user *model.User, id string, data []byte, idx int, chunkSize int64) SessionSnapshot {
 	t.Helper()
-	snap, err := m.Chunk(user, id, idx, bytes.NewReader(chunkOf(data, idx, chunkSize)))
+	snap, err := m.Chunk(context.Background(), user, id, idx, bytes.NewReader(chunkOf(data, idx, chunkSize)))
 	if err != nil {
 		t.Fatalf("Chunk(%d): %v", idx, err)
 	}
@@ -62,7 +62,7 @@ func waitState(t *testing.T, m *Manager, user *model.User, id string, want State
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		snap, err := m.Status(user, id)
+		snap, err := m.Status(context.Background(), user, id)
 		if err != nil {
 			t.Fatalf("Status: %v", err)
 		}
@@ -121,7 +121,7 @@ func TestSessionHappyPath(t *testing.T) {
 	if !bytes.Equal(<-got, data) {
 		t.Fatal("driver received different bytes")
 	}
-	if _, err := m.Status(user, snap.ID); !errors.Is(err, ErrSessionNotFound) {
+	if _, err := m.Status(context.Background(), user, snap.ID); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("session should be removed after Complete, got %v", err)
 	}
 }
@@ -167,7 +167,7 @@ func TestSessionRetriableRefill(t *testing.T) {
 	}
 
 	// chunks other than 0 are rejected until the client restarts the fill
-	if _, err := m.Chunk(user, snap.ID, 1, bytes.NewReader(chunkOf(data, 1, chunkSize))); err == nil {
+	if _, err := m.Chunk(context.Background(), user, snap.ID, 1, bytes.NewReader(chunkOf(data, 1, chunkSize))); err == nil {
 		t.Fatal("chunk 1 on failed_retriable session: expected error")
 	}
 	// re-fill from chunk 0 respawns the pipeline
@@ -201,7 +201,7 @@ func TestSessionPermanentFailure(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 	waitState(t, m, user, snap.ID, StateFailedPermanent)
-	if _, err := m.Chunk(user, snap.ID, 0, bytes.NewReader(data)); err == nil {
+	if _, err := m.Chunk(context.Background(), user, snap.ID, 0, bytes.NewReader(data)); err == nil {
 		t.Fatal("chunk on failed_permanent session: expected error")
 	}
 	if _, err := m.Complete(context.Background(), user, snap.ID); err == nil {
@@ -239,7 +239,7 @@ func TestRefillCRCMismatch(t *testing.T) {
 	waitState(t, m, user, snap.ID, StateFailedRetriable)
 
 	tampered := genData(chunkSize + 5)[:chunkSize] // different content, same length
-	if _, err := m.Chunk(user, snap.ID, 0, bytes.NewReader(tampered)); err == nil {
+	if _, err := m.Chunk(context.Background(), user, snap.ID, 0, bytes.NewReader(tampered)); err == nil {
 		t.Fatal("re-fill with changed content: expected error")
 	}
 	waitState(t, m, user, snap.ID, StateFailedPermanent)
@@ -267,7 +267,7 @@ func TestCompleteRefusesIncomplete(t *testing.T) {
 		t.Fatal("Complete with missing chunks: expected error")
 	}
 	// unblock the pipeline goroutine before the test tears down
-	if err := m.Abort(user, snap.ID); err != nil {
+	if err := m.Abort(context.Background(), user, snap.ID); err != nil {
 		t.Fatalf("Abort: %v", err)
 	}
 }
@@ -292,16 +292,16 @@ func TestAbortAndOwnership(t *testing.T) {
 	sendChunk(t, m, user, snap.ID, data, 0, chunkSize)
 
 	stranger := &model.User{ID: 99, Username: "stranger"}
-	if _, err := m.Status(stranger, snap.ID); !errors.Is(err, ErrNotOwner) {
+	if _, err := m.Status(context.Background(), stranger, snap.ID); !errors.Is(err, ErrNotOwner) {
 		t.Fatalf("stranger Status err = %v, want ErrNotOwner", err)
 	}
-	if err := m.Abort(stranger, snap.ID); !errors.Is(err, ErrNotOwner) {
+	if err := m.Abort(context.Background(), stranger, snap.ID); !errors.Is(err, ErrNotOwner) {
 		t.Fatalf("stranger Abort err = %v, want ErrNotOwner", err)
 	}
-	if err := m.Abort(user, snap.ID); err != nil {
+	if err := m.Abort(context.Background(), user, snap.ID); err != nil {
 		t.Fatalf("Abort: %v", err)
 	}
-	if _, err := m.Status(user, snap.ID); !errors.Is(err, ErrSessionNotFound) {
+	if _, err := m.Status(context.Background(), user, snap.ID); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("Status after Abort err = %v, want ErrSessionNotFound", err)
 	}
 }
@@ -324,7 +324,7 @@ func TestExpiry(t *testing.T) {
 	}
 	time.Sleep(60 * time.Millisecond)
 	m.gc()
-	if _, err := m.Status(user, snap.ID); !errors.Is(err, ErrSessionNotFound) {
+	if _, err := m.Status(context.Background(), user, snap.ID); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("Status after expiry err = %v, want ErrSessionNotFound", err)
 	}
 	// the terminated pipeline must release the ring file
@@ -400,10 +400,10 @@ func TestInitResume(t *testing.T) {
 	sessions = append(sessions, m.byID[other.ID])
 	m.mu.Unlock()
 
-	if _, err := m.Find(user, "/local/test.bin", totalSize); err != nil {
+	if _, err := m.Find(context.Background(), user, "/local/test.bin", totalSize); err != nil {
 		t.Fatalf("Find: %v", err)
 	}
-	if _, err := m.Find(user, "/local/nope.bin", totalSize); !errors.Is(err, ErrSessionNotFound) {
+	if _, err := m.Find(context.Background(), user, "/local/nope.bin", totalSize); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("Find miss err = %v, want ErrSessionNotFound", err)
 	}
 
@@ -418,7 +418,7 @@ func TestInitResume(t *testing.T) {
 	m.mu.Lock()
 	sessions = append(sessions, m.byID[fresh.ID])
 	m.mu.Unlock()
-	if _, err := m.Status(user, snap.ID); !errors.Is(err, ErrSessionNotFound) {
+	if _, err := m.Status(context.Background(), user, snap.ID); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("superseded session err = %v, want ErrSessionNotFound", err)
 	}
 }
@@ -508,7 +508,7 @@ func TestRapidUploadShortCircuit(t *testing.T) {
 			defer wg.Done()
 			for round := 0; round < 8; round++ {
 				idx := (w*8 + round) % 6
-				_, err := m.Chunk(user, snap.ID, idx, bytes.NewReader(chunkOf(data, idx, chunkSize)))
+				_, err := m.Chunk(context.Background(), user, snap.ID, idx, bytes.NewReader(chunkOf(data, idx, chunkSize)))
 				// flow-control signals are part of the protocol, not failures
 				if err != nil && !errors.Is(err, ErrChunkInFlight) && !errors.Is(err, ErrOutOfWindow) {
 					errCh <- fmt.Errorf("worker %d chunk %d: %w", w, idx, err)
@@ -565,7 +565,7 @@ func TestChunkRacesRapidCompletion(t *testing.T) {
 	}
 	resCh := make(chan result, 1)
 	go func() {
-		s, e := m.Chunk(user, snap.ID, 0,
+		s, e := m.Chunk(context.Background(), user, snap.ID, 0,
 			&gatedReader{release: gate, inner: bytes.NewReader(chunkOf(data, 0, chunkSize))})
 		resCh <- result{s, e}
 	}()
@@ -636,7 +636,7 @@ func TestChunkDuringCompletionGap(t *testing.T) {
 	}
 	resCh := make(chan result, 1)
 	go func() {
-		s, e := m.Chunk(user, snap.ID, 0, bytes.NewReader(chunkOf(data, 0, chunkSize)))
+		s, e := m.Chunk(context.Background(), user, snap.ID, 0, bytes.NewReader(chunkOf(data, 0, chunkSize)))
 		resCh <- result{s, e}
 	}()
 

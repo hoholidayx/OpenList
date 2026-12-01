@@ -30,6 +30,9 @@ var (
 )
 
 func GetArchiveMeta(ctx context.Context, storage driver.Driver, path string, args model.ArchiveMetaArgs) (*model.ArchiveMetaProvider, error) {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return nil, err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return nil, errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -60,6 +63,9 @@ func GetArchiveMeta(ctx context.Context, storage driver.Driver, path string, arg
 }
 
 func GetArchiveToolAndStream(ctx context.Context, storage driver.Driver, path string, args model.LinkArgs) (model.Obj, tool.Tool, []*stream.SeekableStream, error) {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return nil, nil, nil, err
+	}
 	l, obj, err := Link(ctx, storage, path, args)
 	if err != nil {
 		return nil, nil, nil, errors.WithMessagef(err, "failed get [%s] link", path)
@@ -206,6 +212,9 @@ var (
 )
 
 func ListArchive(ctx context.Context, storage driver.Driver, path string, args model.ArchiveListArgs) ([]model.Obj, error) {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return nil, err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return nil, errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -343,6 +352,9 @@ func splitPath(path string) []string {
 }
 
 func ArchiveGet(ctx context.Context, storage driver.Driver, path string, args model.ArchiveListArgs) (model.Obj, model.Obj, error) {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return nil, nil, err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return nil, nil, errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -401,6 +413,9 @@ var (
 )
 
 func DriverExtract(ctx context.Context, storage driver.Driver, path string, args model.ArchiveInnerArgs) (*model.Link, model.Obj, error) {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return nil, nil, err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return nil, nil, errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -475,6 +490,9 @@ func (s *streamWithParent) Close() error {
 }
 
 func InternalExtract(ctx context.Context, storage driver.Driver, path string, args model.ArchiveInnerArgs) (io.ReadCloser, int64, error) {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return nil, 0, err
+	}
 	_, t, ss, err := GetArchiveToolAndStream(ctx, storage, path, args.LinkArgs)
 	if err != nil {
 		return nil, 0, err
@@ -495,6 +513,9 @@ func InternalExtract(ctx context.Context, storage driver.Driver, path string, ar
 }
 
 func ArchiveDecompress(ctx context.Context, storage driver.Driver, srcPath, dstDirPath string, args model.ArchiveDecompressArgs, lazyCache ...bool) error {
+	if err := AdmitFileAPIMounts(ctx, storage); err != nil {
+		return err
+	}
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}

@@ -61,12 +61,16 @@ var UploadTaskManager *tache.Manager[*UploadTask]
 
 // putAsTask add as a put task and return immediately
 func putAsTask(ctx context.Context, dstDirPath string, file model.FileStreamer) (task.TaskExtensionInfo, error) {
-	storage, dstDirActualPath, err := op.GetStorageAndActualPath(dstDirPath)
+	storage, dstDirActualPath, err := op.ResolveFileAPIPath(ctx, dstDirPath)
 	if err != nil {
 		return nil, errors.WithMessage(err, "failed get storage")
 	}
 	if storage.Config().NoUpload {
 		return nil, errors.WithStack(errs.UploadNotSupported)
+	}
+	if err := op.AdmitFileAPIMounts(ctx, storage); err != nil {
+		_ = file.Close()
+		return nil, err
 	}
 	if file.NeedStore() {
 		_, err := file.CacheFullAndWriter(nil, nil)
@@ -94,7 +98,7 @@ func putAsTask(ctx context.Context, dstDirPath string, file model.FileStreamer) 
 
 // putDirect put the file and return after finish
 func putDirectly(ctx context.Context, dstDirPath string, file model.FileStreamer, skipHook ...bool) error {
-	storage, dstDirActualPath, err := op.GetStorageAndActualPath(dstDirPath)
+	storage, dstDirActualPath, err := op.ResolveFileAPIPath(ctx, dstDirPath)
 	if err != nil {
 		_ = file.Close()
 		return errors.WithMessage(err, "failed get storage")
@@ -110,7 +114,7 @@ func putDirectly(ctx context.Context, dstDirPath string, file model.FileStreamer
 }
 
 func getDirectUploadInfo(ctx context.Context, tool, dstDirPath, dstName string, fileSize int64, overwrite bool) (any, error) {
-	storage, dstDirActualPath, err := op.GetStorageAndActualPath(dstDirPath)
+	storage, dstDirActualPath, err := op.ResolveFileAPIPath(ctx, dstDirPath)
 	if err != nil {
 		return nil, errors.WithMessage(err, "failed get storage")
 	}

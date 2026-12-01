@@ -65,6 +65,9 @@ func FsRecursiveMove(c *gin.Context) {
 		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}
+	if !admitFileAPIPaths(c, srcDir, dstDir) {
+		return
+	}
 
 	rootFiles, err := fs.List(c.Request.Context(), srcDir, &fs.ListArgs{})
 	if err != nil {
@@ -133,6 +136,9 @@ func FsRecursiveMove(c *gin.Context) {
 
 	}
 
+	if !admitFileAPIPaths(c, movingFileNames...) {
+		return
+	}
 	var count = 0
 	for i, fileName := range movingFileNames {
 		// move
@@ -184,7 +190,8 @@ func FsBatchRename(c *gin.Context) {
 		return
 	}
 	common.GinAppendValues(c, conf.MetaKey, meta)
-	for _, renameObject := range req.RenameObjects {
+	paths := make([]string, len(req.RenameObjects))
+	for i, renameObject := range req.RenameObjects {
 		if renameObject.SrcName == "" || renameObject.NewName == "" {
 			continue
 		}
@@ -198,7 +205,16 @@ func FsBatchRename(c *gin.Context) {
 			common.ErrorResp(c, err, 403)
 			return
 		}
-		filePath := fmt.Sprintf("%s/%s", reqPath, renameObject.SrcName)
+		paths[i] = fmt.Sprintf("%s/%s", reqPath, renameObject.SrcName)
+	}
+	if !admitFileAPIPaths(c, paths...) {
+		return
+	}
+	for i, filePath := range paths {
+		if filePath == "" {
+			continue
+		}
+		renameObject := req.RenameObjects[i]
 		if err := fs.Rename(c.Request.Context(), filePath, renameObject.NewName); err != nil {
 			common.ErrorResp(c, err, 500)
 			return
@@ -255,21 +271,27 @@ func FsRegexRename(c *gin.Context) {
 		return
 	}
 
+	var paths, newNames []string
 	for _, file := range files {
-		if srcRegexp.MatchString(file.GetName()) {
-			newFileName := srcRegexp.ReplaceAllString(file.GetName(), req.NewNameRegex)
-			err := checkRelativePath(newFileName)
-			if err != nil {
-				common.ErrorResp(c, err, 403)
-				return
-			}
-			filePath := fmt.Sprintf("%s/%s", reqPath, file.GetName())
-			if err := fs.Rename(c.Request.Context(), filePath, newFileName); err != nil {
-				common.ErrorResp(c, err, 500)
-				return
-			}
+		if !srcRegexp.MatchString(file.GetName()) {
+			continue
 		}
-
+		newName := srcRegexp.ReplaceAllString(file.GetName(), req.NewNameRegex)
+		if err := checkRelativePath(newName); err != nil {
+			common.ErrorResp(c, err, 403)
+			return
+		}
+		paths = append(paths, fmt.Sprintf("%s/%s", reqPath, file.GetName()))
+		newNames = append(newNames, newName)
+	}
+	if !admitFileAPIPaths(c, paths...) {
+		return
+	}
+	for i, path := range paths {
+		if err := fs.Rename(c.Request.Context(), path, newNames[i]); err != nil {
+			common.ErrorResp(c, err, 500)
+			return
+		}
 	}
 
 	common.SuccessResp(c)

@@ -13,7 +13,7 @@ import (
 )
 
 func makeDir(ctx context.Context, path string) error {
-	storage, actualPath, err := op.GetStorageAndActualPath(path)
+	storage, actualPath, err := op.ResolveFileAPIPath(ctx, path)
 	if err != nil {
 		return errors.WithMessage(err, "failed get storage")
 	}
@@ -21,7 +21,7 @@ func makeDir(ctx context.Context, path string) error {
 }
 
 func rename(ctx context.Context, srcPath, dstName string, skipHook ...bool) error {
-	storage, srcActualPath, err := op.GetStorageAndActualPath(srcPath)
+	storage, srcActualPath, err := op.ResolveFileAPIPath(ctx, srcPath)
 	if err != nil {
 		return errors.WithMessage(err, "failed get storage")
 	}
@@ -32,7 +32,7 @@ func rename(ctx context.Context, srcPath, dstName string, skipHook ...bool) erro
 }
 
 func remove(ctx context.Context, path string) error {
-	storage, actualPath, err := op.GetStorageAndActualPath(path)
+	storage, actualPath, err := op.ResolveFileAPIPath(ctx, path)
 	if err != nil {
 		return errors.WithMessage(err, "failed get storage")
 	}
@@ -40,7 +40,7 @@ func remove(ctx context.Context, path string) error {
 }
 
 func other(ctx context.Context, args model.FsOtherArgs) (interface{}, error) {
-	storage, actualPath, err := op.GetStorageAndActualPath(args.Path)
+	storage, actualPath, err := op.ResolveFileAPIPath(ctx, args.Path)
 	if err != nil {
 		return nil, errors.WithMessage(err, "failed get storage")
 	}

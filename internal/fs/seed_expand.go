@@ -70,9 +70,8 @@ func ExpandSeedSources(ctx context.Context, user *model.User, paths []string, pr
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("no seed source paths")
 	}
-	var raw []rawSeedEntry
-	dirCount := 0
-	for _, requestedPath := range paths {
+	fullPaths := make([]string, len(paths))
+	for i, requestedPath := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -90,6 +89,18 @@ func ExpandSeedSources(ctx context.Context, user *model.User, paths []string, pr
 		if err := checkSeedSourceVisibility(user, fullPath); err != nil {
 			return nil, err
 		}
+		fullPaths[i] = fullPath
+	}
+	if err := op.AdmitFileAPIPaths(ctx, fullPaths...); err != nil {
+		return nil, err
+	}
+	var raw []rawSeedEntry
+	dirCount := 0
+	for i, requestedPath := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		fullPath := fullPaths[i]
 		obj, err := Get(ctx, fullPath, &GetArgs{NoLog: true})
 		if err != nil {
 			return nil, fmt.Errorf("seed path is not readable: %s: %w", requestedPath, err)

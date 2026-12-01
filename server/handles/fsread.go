@@ -109,7 +109,7 @@ func FsList(c *gin.Context, req *ListReq, user *model.User) {
 	total, objs := pagination(objs, &req.PageReq)
 	provider := "unknown"
 	var directUploadTools []string
-	if storage, err := fs.GetStorage(reqPath, &fs.GetStoragesArgs{}); err == nil {
+	if storage, err := fs.GetStorage(reqPath, &fs.GetStoragesArgs{Context: c.Request.Context()}); err == nil {
 		provider = storage.GetStorage().Driver
 		if canWriteContentAtPath {
 			directUploadTools = op.GetDirectUploadTools(storage)
@@ -306,7 +306,7 @@ func FsGet(c *gin.Context, req *FsGetReq, user *model.User) {
 	}
 	var rawURL string
 
-	storage, err := fs.GetStorage(reqPath, &fs.GetStoragesArgs{})
+	storage, err := fs.GetStorage(reqPath, &fs.GetStoragesArgs{Context: c.Request.Context()})
 	provider, ok := model.GetProvider(obj)
 	if !ok && err == nil {
 		provider = storage.Config().Name

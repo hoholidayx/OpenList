@@ -459,7 +459,7 @@ func buildSeedGroup(
 		fullPath := entry.FullPath
 		seedPath := entry.SeedPath
 		modified := entry.Modified
-		storage, actualPath, err := op.GetStorageAndActualPath(fullPath)
+		storage, actualPath, err := op.ResolveFileAPIPath(ctx, fullPath)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -776,6 +776,20 @@ var SeedGenerateTaskManager *tache.Manager[*SeedGenerateTask]
 
 // AddSeedGenerateTask schedules an asynchronous seed generation task.
 func AddSeedGenerateTask(ctx context.Context, user *model.User, params SeedGenerateParams) (task.TaskExtensionInfo, error) {
+	dstDir, err := user.JoinPath(params.OutputPath)
+	if err != nil {
+		return nil, err
+	}
+	meta, err := op.GetNearestMeta(dstDir)
+	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
+		return nil, err
+	}
+	if (!user.CanWriteContent() && !common.CanWriteContentBypassUserPerms(meta, dstDir)) || !common.CanWrite(user, meta, dstDir) {
+		return nil, errs.PermissionDenied
+	}
+	if err := op.AdmitFileAPIPaths(ctx, dstDir); err != nil {
+		return nil, err
+	}
 	t := &SeedGenerateTask{
 		TaskExtension: task.TaskExtension{
 			Creator: user,

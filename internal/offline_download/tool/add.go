@@ -48,7 +48,7 @@ type AddURLArgs struct {
 
 func AddURL(ctx context.Context, args *AddURLArgs) (task.TaskExtensionInfo, error) {
 	// check storage
-	storage, dstDirActualPath, err := op.GetStorageAndActualPath(args.DstDirPath)
+	storage, dstDirActualPath, err := op.ResolveFileAPIPath(ctx, args.DstDirPath)
 	if err != nil {
 		return nil, errors.WithMessage(err, "failed get storage")
 	}
@@ -112,7 +112,8 @@ func AddURL(ctx context.Context, args *AddURLArgs) (task.TaskExtensionInfo, erro
 	}
 
 	uid := uuid.NewString()
-	tempDir := filepath.Join(conf.Conf.TempDir, args.Tool, uid)
+	localTempDir := filepath.Join(conf.Conf.TempDir, args.Tool, uid)
+	tempDir := localTempDir
 	deletePolicy := args.DeletePolicy
 
 	// 如果当前 storage 是对应网盘，则直接下载到目标路径，无需转存
@@ -176,6 +177,11 @@ func AddURL(ctx context.Context, args *AddURLArgs) (task.TaskExtensionInfo, erro
 				return nil, errors.New("GuangYaPan temp dir is not set")
 			}
 			tempDir = filepath.Join(tempBase, uid)
+		}
+	}
+	if tempDir != localTempDir {
+		if err := op.AdmitFileAPIPaths(ctx, tempDir); err != nil {
+			return nil, err
 		}
 	}
 

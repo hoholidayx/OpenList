@@ -228,7 +228,7 @@ func openSeedSource(ctx context.Context, user *model.User, fullPath string, size
 }
 
 func openSeedSourceStream(ctx context.Context, fullPath string, size int64) (io.ReadCloser, error) {
-	storage, actualPath, err := op.GetStorageAndActualPath(fullPath)
+	storage, actualPath, err := op.ResolveFileAPIPath(ctx, fullPath)
 	if err != nil {
 		return nil, err
 	}

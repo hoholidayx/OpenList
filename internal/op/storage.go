@@ -104,7 +104,7 @@ func initStorage(ctx context.Context, storage model.Storage, storageDriver drive
 			log.Errorf("panic init storage: %s", errInfo)
 			driverStorage.SetStatus(errInfo)
 			MustSaveDriverStorage(storageDriver)
-			storagesMap.Store(driverStorage.MountPath, storageDriver)
+			publishFileAPIMount(storage, storageDriver)
 		}
 	}()
 	// Unmarshal Addition
@@ -135,7 +135,7 @@ func initStorage(ctx context.Context, storage model.Storage, storageDriver drive
 	if err == nil {
 		err = storageDriver.Init(ctx)
 	}
-	storagesMap.Store(driverStorage.MountPath, storageDriver)
+	publishFileAPIMount(storage, storageDriver)
 	if err != nil {
 		if IsUseOnlineAPI(storageDriver) {
 			driverStorage.SetStatus(utils.SanitizeHTML(err.Error()))
@@ -213,6 +213,7 @@ func DisableStorage(ctx context.Context, id uint) error {
 		return errors.WithMessage(err, "failed update storage in db")
 	}
 	storagesMap.Delete(storage.MountPath)
+	unmountFileAPI(storage.ID, storageDriver)
 	go callStorageHooks("del", storageDriver)
 	return nil
 }
@@ -278,6 +279,7 @@ func DeleteStorageById(ctx context.Context, id uint) error {
 		}
 		// delete the storage in the memory
 		storagesMap.Delete(storage.MountPath)
+		unmountFileAPI(storage.ID, storageDriver)
 		Cache.DeleteDirectoryTree(storageDriver, "/")
 		go callStorageHooks("del", storageDriver)
 	}
@@ -392,6 +394,10 @@ func GetStorageVirtualFilesWithDetailsByPath(ctx context.Context, prefix string,
 		ret := &model.ObjStorageDetails{
 			Obj:            obj,
 			StorageDetails: nil,
+		}
+		// Queue time belongs to the HTTP request, before the probe timeout.
+		if err := AdmitFileAPIMounts(ctx, d); err != nil {
+			return ret
 		}
 		waitCtx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()

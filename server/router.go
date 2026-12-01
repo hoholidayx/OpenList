@@ -46,10 +46,10 @@ func Init(e *gin.Engine) {
 
 	downloadLimiter := middlewares.DownloadRateLimiter(stream.ClientDownloadLimit)
 	signCheck := middlewares.Down(sign.Verify)
-	g.GET("/d/*path", middlewares.PathParse, signCheck, downloadLimiter, handles.Down)
-	g.GET("/p/*path", middlewares.PathParse, signCheck, downloadLimiter, handles.Proxy)
-	g.HEAD("/d/*path", middlewares.PathParse, signCheck, handles.Down)
-	g.HEAD("/p/*path", middlewares.PathParse, signCheck, handles.Proxy)
+	g.GET("/d/*path", middlewares.PathParse, signCheck, middlewares.FileAPILimit, downloadLimiter, handles.Down)
+	g.GET("/p/*path", middlewares.PathParse, signCheck, middlewares.FileAPILimit, downloadLimiter, handles.Proxy)
+	g.HEAD("/d/*path", middlewares.PathParse, signCheck, middlewares.FileAPILimit, handles.Down)
+	g.HEAD("/p/*path", middlewares.PathParse, signCheck, middlewares.FileAPILimit, handles.Proxy)
 	archiveSignCheck := middlewares.Down(sign.VerifyArchive)
 	g.GET("/ad/*path", middlewares.PathParse, archiveSignCheck, downloadLimiter, handles.ArchiveDown)
 	g.GET("/ap/*path", middlewares.PathParse, archiveSignCheck, downloadLimiter, handles.ArchiveProxy)
@@ -133,9 +133,9 @@ func Init(e *gin.Engine) {
 	// OpenSubsonic API（自带鉴权与开关判断）
 	g.Any("/@rest/*path", handles.SubsonicAPI)
 
-	_fs(auth.Group("/fs"))
+	_fs(auth.Group("/fs", middlewares.FileAPILimit))
 	// 媒体库公开 API：与文件浏览一致，允许访客访问（访客仍受自身 base_path/权限限制）
-	mediaPublic := auth.Group("/fs/media", handles.RequireMediaEnabled)
+	mediaPublic := auth.Group("/fs/media", handles.RequireMediaEnabled, middlewares.FileAPILimit)
 	mediaPublic.GET("/list", handles.PublicListMedia)
 	mediaPublic.GET("/item/:id", handles.PublicGetMedia)
 	mediaPublic.GET("/albums", handles.PublicListAlbums)
@@ -156,7 +156,7 @@ func Init(e *gin.Engine) {
 	// 阅读器批注（登录用户私有数据；访客只读返回空列表，写入直接 403）
 	mediaPublic.GET("/annotations", handles.ListMediaAnnotationsAPI)
 	mediaPublic.POST("/annotations", handles.SyncMediaAnnotationsAPI)
-	fsAndShare(api.Group("/fs", middlewares.Auth(true)))
+	fsAndShare(api.Group("/fs", middlewares.Auth(true), middlewares.FileAPILimit))
 	_task(auth.Group("/task", middlewares.AuthNotGuest))
 	_sharing(auth.Group("/share", middlewares.AuthNotGuest))
 	admin(auth.Group("/admin", middlewares.AuthAdmin))
