@@ -124,6 +124,14 @@ type response struct {
 	Props []props `xml:"DAV: propstat"`
 }
 
+func (r *response) nameFromHref(displayName string) string {
+	resource, err := url.Parse(r.Href)
+	if err != nil || resource.Path == "" {
+		return displayName
+	}
+	return pathpkg.Base(resource.Path)
+}
+
 func getProps(r *response, status string) *props {
 	for _, prop := range r.Props {
 		if strings.Contains(prop.Status, status) {
@@ -152,11 +160,7 @@ func (c *Client) ReadDir(path string) ([]os.FileInfo, error) {
 
 		if p := getProps(r, "200"); p != nil {
 			f := new(File)
-			if ps, err := url.PathUnescape(r.Href); err == nil {
-				f.name = pathpkg.Base(ps)
-			} else {
-				f.name = p.Name
-			}
+			f.name = r.nameFromHref(p.Name)
 			f.path = path + f.name
 			f.modified = parseModified(&p.Modified)
 			f.etag = p.ETag
@@ -208,6 +212,9 @@ func (c *Client) Stat(path string) (os.FileInfo, error) {
 		if p := getProps(r, "200"); p != nil && f == nil {
 			f = new(File)
 			f.name = p.Name
+			if f.name == "" {
+				f.name = r.nameFromHref("")
+			}
 			f.path = path
 			f.etag = p.ETag
 			f.contentType = p.ContentType

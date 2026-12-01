@@ -2,6 +2,7 @@ package webdav
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -19,6 +20,61 @@ func TestGetMapsMissingPathToObjectNotFound(t *testing.T) {
 	_, err := d.Get(context.Background(), "/missing")
 	if !errs.IsObjectNotFound(err) {
 		t.Fatalf("expected object not found, got %v", err)
+	}
+}
+
+func TestGetWebDAVName(t *testing.T) {
+	tests := []struct {
+		name, path, href, properties, wantName string
+		isDir                                  bool
+	}{
+		{
+			name:       "missing display name for file",
+			path:       "/share/冷读 100%.txt",
+			href:       "/share/%E5%86%B7%E8%AF%BB%20100%25.txt",
+			properties: `<d:getcontentlength>1024</d:getcontentlength>`,
+			wantName:   "冷读 100%.txt",
+		},
+		{
+			name:       "missing display name for collection",
+			path:       "/share/test folder",
+			href:       "https://dav.example/share/test%20folder/?view=1",
+			properties: `<d:resourcetype><d:collection/></d:resourcetype>`,
+			wantName:   "test folder",
+			isDir:      true,
+		},
+		{
+			name:       "provided display name",
+			path:       "/share/file.txt",
+			href:       "/share/file.txt",
+			properties: `<d:displayname>Custom label</d:displayname>`,
+			wantName:   "Custom label",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, cleanup := newTestDriver(t, func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != "PROPFIND" || r.URL.Path != tt.path || r.Header.Get("Depth") != "0" {
+					return false
+				}
+				w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+				w.WriteHeader(http.StatusMultiStatus)
+				_, _ = fmt.Fprintf(w, `<d:multistatus xmlns:d="DAV:"><d:response>
+<d:href>%s</d:href><d:propstat><d:prop>%s</d:prop><d:status>HTTP/1.1 200 OK</d:status>
+</d:propstat></d:response></d:multistatus>`, tt.href, tt.properties)
+				return true
+			})
+			defer cleanup()
+
+			obj, err := d.Get(context.Background(), tt.path)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if obj.GetName() != tt.wantName || obj.IsDir() != tt.isDir {
+				t.Fatalf("Get returned name %q, directory %t; want %q, %t",
+					obj.GetName(), obj.IsDir(), tt.wantName, tt.isDir)
+			}
+		})
 	}
 }
 
